@@ -622,15 +622,14 @@ func (col *Collector) checkContentIssues(bundleDeployments []fleet.BundleDeploym
 			Name:      bd.Name,
 			Issues:    []string{},
 		}
+		store := contentsInCluster
+		if bd.Spec.OCIContents {
+			store = contentsInOCI
+		}
 
 		if bd.Spec.DeploymentID != "" {
 			contentName := extractContentName(bd.Spec.DeploymentID)
 			issue.ContentName = contentName
-
-			store := contentsInCluster
-			if bd.Spec.OCIContents {
-				store = contentsInOCI
-			}
 
 			content, exists := store.lookup(bd, contentName)
 			issue.ContentExists = exists
@@ -649,7 +648,7 @@ func (col *Collector) checkContentIssues(bundleDeployments []fleet.BundleDeploym
 			stagedContentName := extractContentName(bd.Spec.StagedDeploymentID)
 			if stagedContentName != issue.ContentName {
 				issue.StagedContentName = stagedContentName
-				_, exists := contentMap[stagedContentName]
+				_, exists := store.lookup(bd, stagedContentName)
 				issue.StagedContentExists = &exists
 
 				if !exists {
@@ -658,12 +657,14 @@ func (col *Collector) checkContentIssues(bundleDeployments []fleet.BundleDeploym
 			}
 		}
 
-		// Check status.appliedDeploymentID content
-		if bd.Status.AppliedDeploymentID != "" {
+		// Check status.appliedDeploymentID content. With OCI storage, the secret
+		// of the previous deploymentID is purged as soon as the deploymentID
+		// changes, so the applied one may legitimately be gone during a rollout.
+		if bd.Status.AppliedDeploymentID != "" && !bd.Spec.OCIContents {
 			appliedContentName := extractContentName(bd.Status.AppliedDeploymentID)
 			if appliedContentName != issue.ContentName {
 				issue.AppliedContentName = appliedContentName
-				_, exists := contentMap[appliedContentName]
+				_, exists := store.lookup(bd, appliedContentName)
 				issue.AppliedContentExists = &exists
 
 				if !exists {
