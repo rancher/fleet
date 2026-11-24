@@ -31,44 +31,28 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
-func TestNewBundleConfinesValuesToCheckout(t *testing.T) {
+func TestNewBundleConfinesValues(t *testing.T) {
 	for _, test := range []struct {
-		name       string
-		checkout   bool
-		gitFile    bool
-		symlink    bool
-		submodule  bool
-		outerRepo  bool
-		valuesFile string
-		wantError  bool
+		name         string
+		checkoutRoot bool
+		symlink      bool
+		valuesFile   string
+		wantError    bool
 	}{
-		{name: "outside checkout", checkout: true, valuesFile: "../../../outside.yaml", wantError: true},
-		{name: "shared checkout values", checkout: true, valuesFile: "../../values.yaml"},
-		{name: "checkout pointer cannot widen root", gitFile: true, valuesFile: "../../../outside.yaml", wantError: true},
-		{name: "shared worktree values", gitFile: true, valuesFile: "../../values.yaml"},
-		{name: "symlinked bundle", checkout: true, symlink: true, valuesFile: "../../values.yaml"},
-		{name: "no checkout marker uses working directory", valuesFile: "../../values.yaml"},
-		{name: "bundle-only values", valuesFile: "values.yaml"},
-		{name: "submodule uses enclosing checkout", checkout: true, submodule: true, valuesFile: "../../values.yaml"},
-		{name: "enclosing repository cannot widen root", checkout: true, outerRepo: true, valuesFile: "../../../outside.yaml", wantError: true},
+		{name: "bundle values", valuesFile: "values.yaml"},
+		{name: "without checkout root, values stay in bundle", valuesFile: "../../values.yaml", wantError: true},
+		{name: "symlinked bundle values", symlink: true, valuesFile: "values.yaml"},
+		{name: "shared checkout values", checkoutRoot: true, valuesFile: "../../values.yaml"},
+		{name: "outside checkout", checkoutRoot: true, valuesFile: "../../../outside.yaml", wantError: true},
+		{name: "symlinked bundle in checkout", checkoutRoot: true, symlink: true, valuesFile: "../../values.yaml"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			parent := t.TempDir()
 			root := filepath.Join(parent, "repo")
 			base := filepath.Join(root, "charts", "chart1")
 			require.NoError(t, os.MkdirAll(base, 0755))
-			if test.checkout {
-				require.NoError(t, os.Mkdir(filepath.Join(root, ".git"), 0755))
-			}
-			if test.gitFile {
-				require.NoError(t, os.WriteFile(filepath.Join(root, ".git"), []byte("gitdir: "+parent+"\n"), 0644))
-			}
-			if test.submodule {
-				require.NoError(t, os.WriteFile(filepath.Join(root, "charts", ".git"), []byte("gitdir: ../.git/modules/charts\n"), 0644))
-			}
-			if test.outerRepo {
-				require.NoError(t, os.Mkdir(filepath.Join(parent, ".git"), 0755))
-			}
+			// A .git directory above the bundle is ignored; except --checkout-root is used
+			require.NoError(t, os.Mkdir(filepath.Join(root, ".git"), 0755))
 			require.NoError(t, os.WriteFile(filepath.Join(parent, "outside.yaml"), []byte("private: outside"), 0644))
 			require.NoError(t, os.WriteFile(filepath.Join(root, "values.yaml"), []byte("shared: allowed"), 0644))
 			require.NoError(t, os.WriteFile(filepath.Join(base, "values.yaml"), []byte("shared: allowed"), 0644))
@@ -77,16 +61,21 @@ func TestNewBundleConfinesValuesToCheckout(t *testing.T) {
 			config := fmt.Sprintf("helm:\n  chart: ./chart\n  valuesFiles: [%q]\ntargetCustomizations:\n- name: test\n  helm:\n    valuesFiles: [%q]\n", test.valuesFile, test.valuesFile)
 			require.NoError(t, os.WriteFile(filepath.Join(base, "fleet.yaml"), []byte(config), 0644))
 			if test.symlink {
-				alias := filepath.Join(parent, "alias")
+				alias := filepath.Join(root, "alias")
 				require.NoError(t, os.Symlink(base, alias))
 				base = alias
 			}
+			opts := Options{}
+			if test.checkoutRoot {
+				opts.CheckoutRoot = root
+			}
+			// The working directory must not change the result.
 			for _, cwd := range []string{root, parent, string(filepath.Separator)} {
 				t.Run(cwd, func(t *testing.T) {
 					t.Chdir(cwd)
 					relativeBase, err := filepath.Rel(cwd, base)
 					require.NoError(t, err)
-					bundle, _, err := newBundle(context.Background(), "test", relativeBase, Options{})
+					bundle, _, err := newBundle(context.Background(), "test", relativeBase, opts)
 					if test.wantError {
 						require.ErrorContains(t, err, "escapes repository directory")
 						require.Nil(t, bundle)
@@ -111,7 +100,7 @@ func TestNewBundleRejectsTargetMetadata(t *testing.T) {
 	config := "targetCustomizations:\n- name: test\n  helm:\n    valuesFiles: [../alias/values.yaml]\n"
 	require.NoError(t, os.WriteFile(filepath.Join(base, "fleet.yaml"), []byte(config), 0644))
 
-	bundle, _, err := newBundle(context.Background(), "test", base, Options{})
+	bundle, _, err := newBundle(context.Background(), "test", base, Options{CheckoutRoot: root})
 	require.ErrorContains(t, err, "Git metadata")
 	require.Nil(t, bundle)
 }
