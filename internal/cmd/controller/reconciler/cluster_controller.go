@@ -12,6 +12,7 @@ import (
 
 	"github.com/rancher/fleet/internal/cmd/controller/summary"
 	"github.com/rancher/fleet/internal/metrics"
+	"github.com/rancher/fleet/internal/names"
 	"github.com/rancher/fleet/internal/resourcestatus"
 	fleet "github.com/rancher/fleet/pkg/apis/fleet.cattle.io/v1alpha1"
 	"github.com/rancher/fleet/pkg/durations"
@@ -131,18 +132,26 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return ctrl.Result{}, err
 	}
 
-	if cluster.Status.Namespace == "" {
+	// The cluster namespace is computed, never read from the cluster's
+	// status: the agent may patch the status.
+	clusterNamespace := names.ClusterNamespace(cluster.Namespace, cluster.Name)
+	if err := r.Get(ctx, types.NamespacedName{Name: clusterNamespace}, &corev1.Namespace{}); apierrors.IsNotFound(err) {
 		// wait for the cluster's namespace to be created by agentmanagement
 		return ctrl.Result{
 			RequeueAfter: durations.ClusterRegisterDelay,
 		}, nil
+	} else if err != nil {
+		return ctrl.Result{}, err
 	}
+	// Status updates below write the whole status, keep the namespace in it
+	// correct.
+	cluster.Status.Namespace = clusterNamespace
 
 	// increased log level, this triggers a lot
 	logger.V(4).Info("Reconciling cluster, cleaning old bundledeployments and updating status", "oldDisplay", cluster.Status.Display)
 
 	bundleDeploymentList := &fleet.BundleDeploymentList{}
-	if err = r.List(ctx, bundleDeploymentList, client.InNamespace(cluster.Status.Namespace)); err != nil {
+	if err = r.List(ctx, bundleDeploymentList, client.InNamespace(clusterNamespace)); err != nil {
 		return ctrl.Result{}, r.updateErrorStatus(ctx, req.NamespacedName, cluster.Status, err)
 	}
 

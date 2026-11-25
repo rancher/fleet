@@ -175,7 +175,9 @@ func clusterChangedPredicate() predicate.Funcs {
 			if !reflect.DeepEqual(n.Spec, o.Spec) {
 				return true
 			}
-			// this namespace contains the bundledeployments
+			// agentmanagement writes the namespace to the status once it has
+			// created the namespace that contains the bundledeployments. Only
+			// used as a trigger, the namespace name is computed.
 			if n.Status.Namespace != o.Status.Namespace {
 				return true
 			}

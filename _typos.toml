@@ -13,3 +13,9 @@ extend-exclude = [
 "ANDed" = "ANDed"
 "HoTWPQxTJ5dIY31" = "HoTWPQxTJ5dIY31"
 "wre" = "wre" # warning regular expression, not 'were'
+
+[default]
+extend-ignore-re = [
+    # cluster namespace names end in a hex hash, see names.ClusterNamespace
+    '\bcluster-[0-9a-z-]+-[0-9a-f]{12}\b',
+]

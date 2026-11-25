@@ -1,6 +1,7 @@
 package target
 
 import (
+	"github.com/rancher/fleet/internal/names"
 	fleet "github.com/rancher/fleet/pkg/apis/fleet.cattle.io/v1alpha1"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -36,7 +37,7 @@ func UpdatePartitions(status *fleet.BundleStatus, allTargets []*Target) (err err
 				target.Deployment = &fleet.BundleDeployment{
 					ObjectMeta: metav1.ObjectMeta{
 						Name:      target.Bundle.Name,
-						Namespace: target.Cluster.Status.Namespace,
+						Namespace: names.ClusterNamespace(target.Cluster.Namespace, target.Cluster.Name),
 						Labels:    target.BundleDeploymentLabels(target.Cluster.Namespace, target.Cluster.Name),
 					},
 				}
