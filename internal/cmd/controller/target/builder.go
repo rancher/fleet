@@ -22,6 +22,7 @@ import (
 	"github.com/rancher/fleet/internal/cmd/controller/policyrestrictions"
 	"github.com/rancher/fleet/internal/cmd/controller/target/matcher"
 	"github.com/rancher/fleet/internal/helmvalues"
+	"github.com/rancher/fleet/internal/names"
 	fleet "github.com/rancher/fleet/pkg/apis/fleet.cattle.io/v1alpha1"
 
 	"github.com/rancher/wrangler/v3/pkg/yaml"
@@ -81,7 +82,6 @@ func (m *Manager) Targets(ctx context.Context, bundle *fleet.Bundle, manifestID 
 			return nil, false, err
 		}
 		for _, cluster := range clusters.Items {
-			logger.V(4).Info("Cluster has namespace?", "cluster", cluster.Name, "namespace", cluster.Status.Namespace)
 			clusterGroups, err := m.clusterGroupsForCluster(ctx, &cluster)
 			if err != nil {
 				return nil, false, err
@@ -185,7 +185,7 @@ func (m *Manager) Targets(ctx context.Context, bundle *fleet.Bundle, manifestID 
 	}
 
 	for _, target := range targets {
-		target.Deployment = byNamespace[target.Cluster.Status.Namespace]
+		target.Deployment = byNamespace[names.ClusterNamespace(target.Cluster.Namespace, target.Cluster.Name)]
 	}
 
 	return targets, secretsMissing, nil

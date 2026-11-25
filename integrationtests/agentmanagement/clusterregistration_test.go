@@ -575,6 +575,36 @@ var _ = Describe("ClusterRegistration", func() {
 		})
 	})
 
+	Describe("a cluster namespace changed in the cluster's status", func() {
+		// The agent's Role allows it to patch its own cluster's status, so
+		// the namespace in the status cannot be trusted. Controllers compute
+		// the namespace instead of reading it, and keep the status at the
+		// computed value. The unit tests of the registration controller
+		// cover that registration ignores the status.
+		It("is restored to the computed namespace", func() {
+			const clientID = "status-namespace-client-id"
+
+			first := newClusterRegistration(regNamespace, "status-namespace-first", clientID, "random-s1", token.Name)
+			Expect(k8sClient.Create(ctx, first)).To(Succeed())
+			cluster, _ := grantRegistration(first, "status-namespace-first-token")
+			computed := names.ClusterNamespace(regNamespace, cluster.Name)
+			Expect(cluster.Status.Namespace).To(Equal(computed))
+
+			By("pointing the status at another existing namespace, as the agent's status patch allows")
+			other := newGeneratedNamespace("status-namespace-other-")
+			Expect(k8sClient.Create(ctx, other)).To(Succeed())
+			patch := client.RawPatch(types.MergePatchType, []byte(`{"status":{"namespace":"`+other.Name+`"}}`))
+			Expect(k8sClient.Status().Patch(ctx, cluster, patch)).To(Succeed())
+
+			By("restoring the computed namespace in the status")
+			Eventually(func(g Gomega) {
+				current := &fleet.Cluster{}
+				g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), current)).To(Succeed())
+				g.Expect(current.Status.Namespace).To(Equal(computed))
+			}).Should(Succeed())
+		})
+	})
+
 	Describe("re-registration", func() {
 		It("records the token of the first granted registration on a pre-created Cluster", func() {
 			const clientID = "pre-created-client-id"
