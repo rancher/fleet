@@ -9,6 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/rancher/fleet/integrationtests/utils"
+	"github.com/rancher/fleet/internal/names"
 	fleet "github.com/rancher/fleet/pkg/apis/fleet.cattle.io/v1alpha1"
 )
 
@@ -33,7 +34,7 @@ var _ = Describe("HelmOp Status Fields", func() {
 
 	When("Bundle changes", func() {
 		BeforeEach(func() {
-			cluster, err := utils.CreateCluster(ctx, k8sClient, "cluster", namespace, nil, namespace)
+			cluster, err := utils.CreateCluster(ctx, k8sClient, "cluster", namespace, nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(cluster).To(Not(BeNil()))
 			targets := []fleet.BundleTarget{
@@ -69,7 +70,7 @@ var _ = Describe("HelmOp Status Fields", func() {
 
 			bd = &fleet.BundleDeployment{}
 			Eventually(func(g Gomega) {
-				nsName := types.NamespacedName{Namespace: namespace, Name: "name"}
+				nsName := types.NamespacedName{Namespace: names.ClusterNamespace(namespace, "cluster"), Name: "name"}
 				g.Expect(k8sClient.Get(ctx, nsName, bd)).ToNot(HaveOccurred())
 			}).Should(Succeed())
 		})
@@ -96,7 +97,7 @@ var _ = Describe("HelmOp Status Fields", func() {
 			By("Updating the BundleDeployment status to ready")
 			bd := &fleet.BundleDeployment{}
 			Eventually(func() error {
-				err := k8sClient.Get(ctx, bundleName, bd)
+				err := k8sClient.Get(ctx, types.NamespacedName{Namespace: names.ClusterNamespace(namespace, "cluster"), Name: "name"}, bd)
 				if err != nil {
 					return err
 				}

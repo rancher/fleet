@@ -5,6 +5,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/rancher/fleet/integrationtests/utils"
+	"github.com/rancher/fleet/internal/names"
 	"github.com/rancher/fleet/pkg/apis/fleet.cattle.io/v1alpha1"
 
 	corev1 "k8s.io/api/core/v1"
@@ -29,7 +30,7 @@ var _ = Describe("Bundle Status Fields", func() {
 
 	When("BundleDeployment changes", func() {
 		BeforeEach(func() {
-			cluster, err := utils.CreateCluster(ctx, k8sClient, "cluster", namespace, nil, namespace)
+			cluster, err := utils.CreateCluster(ctx, k8sClient, "cluster", namespace, nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(cluster).To(Not(BeNil()))
 			targets := []v1alpha1.BundleTarget{
@@ -66,7 +67,7 @@ var _ = Describe("Bundle Status Fields", func() {
 			By("To reflect the 'Ready' status in bundle, bundleDeployment needs below mentioned status fields.")
 			bd := &v1alpha1.BundleDeployment{}
 			Eventually(func() error {
-				err = k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: "name"}, bd)
+				err = k8sClient.Get(ctx, types.NamespacedName{Namespace: names.ClusterNamespace(namespace, "cluster"), Name: "name"}, bd)
 				if err != nil {
 					return err
 				}
@@ -86,7 +87,7 @@ var _ = Describe("Bundle Status Fields", func() {
 				return k8sClient.Status().Update(ctx, bd)
 			}).ShouldNot(HaveOccurred())
 
-			err = k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: "name"}, bd)
+			err = k8sClient.Get(ctx, types.NamespacedName{Namespace: names.ClusterNamespace(namespace, "cluster"), Name: "name"}, bd)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(bd.Status.Display.State).To(Equal("Ready"))
 			Expect(bd.Status.AppliedDeploymentID).To(Equal(bd.Spec.DeploymentID))
@@ -106,7 +107,7 @@ var _ = Describe("Bundle Status Fields", func() {
 	DescribeTable("A Cluster change triggers a bundle status fields update",
 		func(updatedClusterLabels map[string]string) {
 			By("creating the cluster and bundle")
-			cluster, err := utils.CreateCluster(ctx, k8sClient, "cluster", namespace, nil, namespace)
+			cluster, err := utils.CreateCluster(ctx, k8sClient, "cluster", namespace, nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(cluster).To(Not(BeNil()))
 			targets := []v1alpha1.BundleTarget{
@@ -146,7 +147,7 @@ var _ = Describe("Bundle Status Fields", func() {
 			By("updating the bundle deployment's status to trigger a bundle status update to Ready")
 			bd := &v1alpha1.BundleDeployment{}
 			Eventually(func() error {
-				err = k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: "name"}, bd)
+				err = k8sClient.Get(ctx, types.NamespacedName{Namespace: names.ClusterNamespace(namespace, "cluster"), Name: "name"}, bd)
 				if err != nil {
 					return err
 				}
@@ -157,7 +158,7 @@ var _ = Describe("Bundle Status Fields", func() {
 				return k8sClient.Status().Update(ctx, bd)
 			}).ShouldNot(HaveOccurred())
 
-			err = k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: "name"}, bd)
+			err = k8sClient.Get(ctx, types.NamespacedName{Namespace: names.ClusterNamespace(namespace, "cluster"), Name: "name"}, bd)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(bd.Status.Display.State).To(Equal("Ready"))
 			Expect(bd.Status.AppliedDeploymentID).To(Equal(bd.Spec.DeploymentID))
@@ -188,14 +189,14 @@ var _ = Describe("Bundle Status Fields", func() {
 
 			By("validating that the bundle deployment spec is updated")
 			Eventually(func() bool {
-				err = k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: "name"}, bd)
+				err = k8sClient.Get(ctx, types.NamespacedName{Namespace: names.ClusterNamespace(namespace, "cluster"), Name: "name"}, bd)
 				Expect(err).NotTo(HaveOccurred())
 				return bd.Spec.DeploymentID != deplIDBefore
 			}).Should(BeTrue())
 
 			By("simulating the agent applying the updated bundle deployment")
 			Eventually(func() error {
-				err = k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: "name"}, bd)
+				err = k8sClient.Get(ctx, types.NamespacedName{Namespace: names.ClusterNamespace(namespace, "cluster"), Name: "name"}, bd)
 				if err != nil {
 					return err
 				}
