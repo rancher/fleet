@@ -82,7 +82,7 @@ var _ = Describe("Bundle UserID logging", func() {
 
 		BeforeEach(func() {
 			var err error
-			cluster, err = utils.CreateCluster(ctx, k8sClient, "test-cluster", namespace, nil, namespace)
+			cluster, err = utils.CreateCluster(ctx, k8sClient, "test-cluster", namespace, nil)
 			Expect(err).NotTo(HaveOccurred())
 
 			createBundle("test-bundle-with-userid", "test-cluster", map[string]string{
@@ -107,7 +107,7 @@ var _ = Describe("Bundle UserID logging", func() {
 	When("Bundle does not have user ID label", func() {
 		BeforeEach(func() {
 			var err error
-			cluster, err = utils.CreateCluster(ctx, k8sClient, "test-cluster-2", namespace, nil, namespace)
+			cluster, err = utils.CreateCluster(ctx, k8sClient, "test-cluster-2", namespace, nil)
 			Expect(err).NotTo(HaveOccurred())
 
 			createBundle("test-bundle-without-userid", "test-cluster-2", nil)

@@ -13,6 +13,7 @@ import (
 	"github.com/rancher/fleet/internal/cmd/controller/finalize"
 	"github.com/rancher/fleet/internal/cmd/controller/summary"
 	"github.com/rancher/fleet/internal/metrics"
+	"github.com/rancher/fleet/internal/names"
 	"github.com/rancher/fleet/internal/resourcestatus"
 	fleet "github.com/rancher/fleet/pkg/apis/fleet.cattle.io/v1alpha1"
 	"github.com/rancher/fleet/pkg/durations"
@@ -140,18 +141,26 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return ctrl.Result{}, fmt.Errorf("%w, failed to add finalizer to bundle: %w", fleetutil.ErrRetryable, err)
 	}
 
-	if cluster.Status.Namespace == "" {
+	// The cluster namespace is computed, never read from the cluster's
+	// status: the agent may patch the status.
+	clusterNamespace := names.ClusterNamespace(cluster.Namespace, cluster.Name)
+	if err := r.Get(ctx, types.NamespacedName{Name: clusterNamespace}, &corev1.Namespace{}); apierrors.IsNotFound(err) {
 		// wait for the cluster's namespace to be created by agentmanagement
 		return ctrl.Result{
 			RequeueAfter: durations.ClusterRegisterDelay,
 		}, nil
+	} else if err != nil {
+		return ctrl.Result{}, err
 	}
+	// Status updates below write the whole status, keep the namespace in it
+	// correct.
+	cluster.Status.Namespace = clusterNamespace
 
 	// increased log level, this triggers a lot
 	logger.V(4).Info("Reconciling cluster, cleaning old bundledeployments and updating status", "oldDisplay", cluster.Status.Display)
 
 	bundleDeploymentList := &fleet.BundleDeploymentList{}
-	if err = r.List(ctx, bundleDeploymentList, client.InNamespace(cluster.Status.Namespace)); err != nil {
+	if err = r.List(ctx, bundleDeploymentList, client.InNamespace(clusterNamespace)); err != nil {
 		return ctrl.Result{}, r.updateErrorStatus(ctx, req.NamespacedName, cluster.Status, err)
 	}
 
@@ -367,17 +376,15 @@ func (r *ClusterReconciler) handleDelete(ctx context.Context, cluster *fleet.Clu
 		return ctrl.Result{}, nil
 	}
 
-	if cluster.Status.Namespace != "" {
-		// pro-actively delete the cluster's namespace.
-		ns := &corev1.Namespace{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: cluster.Status.Namespace,
-			},
-		}
-		if err := r.Delete(ctx, ns); err != nil && !apierrors.IsNotFound(err) {
-
-			return ctrl.Result{}, err
-		}
+	// pro-actively delete the cluster's namespace. The name is computed,
+	// never read from the cluster's status: the agent may patch the status.
+	ns := &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: names.ClusterNamespace(cluster.Namespace, cluster.Name),
+		},
+	}
+	if err := r.Delete(ctx, ns); err != nil && !apierrors.IsNotFound(err) {
+		return ctrl.Result{}, err
 	}
 
 	metrics.ClusterCollector.Delete(cluster.Name, cluster.Namespace)

@@ -1,8 +1,6 @@
 package bundle
 
 import (
-	"strings"
-
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"sigs.k8s.io/yaml"
@@ -240,11 +238,12 @@ var _ = Describe("Bundle targets", Ordered, func() {
 			By("and just BundleDeployment from cluster one and two are customized")
 			for _, bd := range bdList.Items {
 				values, _ := loadValues(bd)
-				if strings.Contains(bd.Namespace, "cluster-one") {
+				switch bd.Labels[v1alpha1.ClusterLabel] {
+				case "one":
 					Expect(values).To(HaveKeyWithValue("replicas", "1"))
-				} else if strings.Contains(bd.Namespace, "cluster-two") {
+				case "two":
 					Expect(values).To(HaveKeyWithValue("replicas", "2"))
-				} else {
+				default:
 					Expect(values).To(HaveKeyWithValue("replicas", "4"))
 				}
 			}
@@ -299,7 +298,7 @@ var _ = Describe("Bundle targets", Ordered, func() {
 			By("and just BundleDeployment from cluster one is customized")
 			for _, bd := range bdList.Items {
 				values, _ := loadValues(bd)
-				if strings.Contains(bd.Namespace, "cluster-one") {
+				if bd.Labels[v1alpha1.ClusterLabel] == "one" {
 					Expect(values).To(HaveKeyWithValue("replicas", "1"))
 				} else {
 					Expect(values).To(HaveKeyWithValue("replicas", "4"))
@@ -507,11 +506,12 @@ var _ = Describe("Bundle targets", Ordered, func() {
 			By("checking that all bundle deployments are customized as expected")
 			for _, bd := range bdList.Items {
 				values, _ := loadValues(bd)
-				if strings.Contains(bd.Namespace, "cluster-one") {
+				switch bd.Labels[v1alpha1.ClusterLabel] {
+				case "one":
 					Expect(values).To(HaveKeyWithValue("replicas", "1"))
-				} else if strings.Contains(bd.Namespace, "cluster-two") {
+				case "two":
 					Expect(values).To(HaveKeyWithValue("replicas", "2"))
-				} else {
+				default:
 					Expect(values).To(HaveKeyWithValue("replicas", "4"))
 				}
 			}
@@ -531,11 +531,12 @@ var _ = Describe("Bundle targets", Ordered, func() {
 			By("checking that bundle deployment for cluster two is gone")
 			bdList = verifyBundlesDeploymentsAreCreated(2, bdLabels, bundleName)
 			for _, bd := range bdList.Items {
-				Expect(bd.Namespace).ToNot(ContainSubstring("cluster-two"))
+				Expect(bd.Labels).ToNot(HaveKeyWithValue(v1alpha1.ClusterLabel, "two"))
 				values, _ := loadValues(bd)
-				if strings.Contains(bd.Namespace, "cluster-one") {
+				switch bd.Labels[v1alpha1.ClusterLabel] {
+				case "one":
 					Expect(values).To(HaveKeyWithValue("replicas", "1"))
-				} else if strings.Contains(bd.Namespace, "cluster-three") {
+				case "three":
 					Expect(values).To(HaveKeyWithValue("replicas", "4"))
 				}
 			}
@@ -574,26 +575,18 @@ func waitForBundleToBeReady(bundleName string) {
 // creates:
 // - three clusters
 // - four cluster groups: one per cluster and another that matches all clusters
-// - a namespace per cluster. This is to simulate the namespace created for placing the BundleDeployments, this
-// is done by another controller, then it is set in the status field.
+// - a namespace per cluster, created by utils.CreateCluster. This simulates the namespace agentmanagement creates for
+// placing the BundleDeployments.
 func createClustersAndClusterGroups() {
 	clusterNames := []string{"one", "two", "three"}
 	for _, cn := range clusterNames {
-		clusterNs, err := utils.NewNamespaceName()
-		Expect(err).ToNot(HaveOccurred())
-		clusterNs = clusterNs + "cluster-" + cn
-		Expect(k8sClient.Create(ctx, &corev1.Namespace{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: clusterNs,
-			},
-		})).ToNot(HaveOccurred())
+		clusterOne, err := utils.CreateCluster(ctx, k8sClient, cn, namespace, map[string]string{"cluster": cn, "env": "test"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(clusterOne).To(Not(BeNil()))
+		clusterNs := clusterOne.Status.Namespace
 		DeferCleanup(func() {
 			Expect(k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: clusterNs}})).ToNot(HaveOccurred())
 		})
-
-		clusterOne, err := utils.CreateCluster(ctx, k8sClient, cn, namespace, map[string]string{"cluster": cn, "env": "test"}, clusterNs)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(clusterOne).To(Not(BeNil()))
 
 		clusterGroup, err := createClusterGroup(cn, namespace, &metav1.LabelSelector{
 			MatchLabels: map[string]string{"cluster": cn},
