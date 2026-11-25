@@ -66,7 +66,7 @@ func Register(ctx context.Context,
 func (h *handler) ensureNSDeleted(key string, obj *fleet.Cluster) (*fleet.Cluster, error) {
 	if obj == nil {
 		logrus.Debugf("Cluster %s deleted, enqueue cluster namespace deletion", key)
-		h.namespaces.Enqueue(clusterNamespace(kv.Split(key, "/")))
+		h.namespaces.Enqueue(names.ClusterNamespace(kv.Split(key, "/")))
 	}
 	return obj, nil
 }
@@ -100,16 +100,6 @@ func (h *handler) findClusters(namespaces corecontrollers.NamespaceCache) relate
 	}
 }
 
-// clusterNamespace returns the cluster namespace name
-// for a given cluster name, e.g.:
-// "cluster-fleet-local-cluster-294db1acfa77-d9ccf852678f"
-func clusterNamespace(clusterNamespace, clusterName string) string {
-	return names.SafeConcatName("cluster",
-		clusterNamespace,
-		clusterName,
-		names.KeyHash(clusterNamespace+"::"+clusterName))
-}
-
 // OnClusterChanged is a handler that creates the clusters namespace
 func (h *handler) OnClusterChanged(cluster *fleet.Cluster, status fleet.ClusterStatus) (fleet.ClusterStatus, error) {
 	if manageagent.SkipCluster(cluster) {
@@ -117,9 +107,11 @@ func (h *handler) OnClusterChanged(cluster *fleet.Cluster, status fleet.ClusterS
 	}
 
 	logrus.Debugf("OnClusterChanged for cluster status %s, updating namespace in status", cluster.Name)
-	if status.Namespace == "" {
-		status.Namespace = clusterNamespace(cluster.Namespace, cluster.Name)
-	}
+	// Always overwrite the namespace in the status: the agent of the cluster
+	// may patch the status, and the value is only kept there for display.
+	// Controllers compute the namespace with names.ClusterNamespace instead
+	// of reading it from the status.
+	status.Namespace = names.ClusterNamespace(cluster.Namespace, cluster.Name)
 	return status, h.createNamespace(cluster, status)
 }
 
