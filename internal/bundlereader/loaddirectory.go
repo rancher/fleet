@@ -358,14 +358,9 @@ func downloadOCIChart(name, version, path string, auth Auth) (string, error) {
 	// Helm does not support direct authentication for private OCI registries when a chart is downloaded
 	// so it is necessary to login before via Helm which stores the registry token in a configuration
 	// file on the system
-	addr := url.Hostname()
 	if requiresLogin {
-		if port := url.Port(); port != "" {
-			addr = fmt.Sprintf("%s:%s", addr, port)
-		}
-
 		err = registryClient.Login(
-			addr,
+			registryLoginHost(url),
 			registry.LoginOptInsecure(auth.InsecureSkipVerify),
 			registry.LoginOptBasicAuth(auth.Username, auth.Password),
 		)
@@ -404,7 +399,7 @@ func downloadOCIChart(name, version, path string, auth Auth) (string, error) {
 
 	// Logout to remove the token configuration file from the system again
 	if requiresLogin {
-		err = registryClient.Logout(addr)
+		err = registryClient.Logout(registryLoginHost(url))
 		if err != nil {
 			return "", err
 		}
@@ -568,4 +563,15 @@ func copyDir(src, dst string) error {
 		_, err = io.Copy(dstFile, srcFile)
 		return err
 	})
+}
+
+// registryLoginHost returns the host, and port if any, to log in to for the
+// OCI registry at u. IPv6 literals keep their brackets, e.g. "[fd00::5]:5000":
+// joining u.Hostname() and u.Port() with a colon would yield "fd00::5:5000",
+// which is not a valid registry host.
+// A trailing colon from an empty port ("oci://host:/chart") is dropped: Helm
+// matches login credentials against the request host exactly, and HTTP
+// requests to "host:" are sent with host "host".
+func registryLoginHost(u *url.URL) string {
+	return strings.TrimSuffix(u.Host, ":")
 }

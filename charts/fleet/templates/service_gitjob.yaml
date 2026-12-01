@@ -4,6 +4,7 @@ kind: Service
 metadata:
   name: gitjob
 spec:
+  {{- with include "fleet.service-ip-families" $ }}{{ . | nindent 2 }}{{ end }}
   ports:
     - name: http-80
       port: 80
@@ -33,6 +34,7 @@ metadata:
     app: gitjob
 spec:
   type: ClusterIP
+  {{- with include "fleet.service-ip-families" $ }}{{ . | nindent 2 }}{{ end }}
   ports:
   - port: 8081
     targetPort: 8081

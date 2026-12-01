@@ -916,6 +916,71 @@ func TestGitRepoURLMatch(t *testing.T) {
 			body:            `{"ref":"refs/heads/main","after":"` + expectedCommit + `","repository":{"html_url":"https://github.example.com/example/repo","ssh_url":"git@github-ssh.example.com:example/repo.git"}}`,
 			matchedRepoName: "intended-gitrepo",
 		},
+		"web and SSH URLs with IPv6 literal host match https repo": {
+			gitRepos: []v1alpha1.GitRepo{
+				{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "intended-gitrepo",
+						Namespace: "my-namespace",
+					},
+					Spec: v1alpha1.GitRepoSpec{
+						Repo: "https://[fd00::5]:3000/example/repo",
+					},
+					Status: v1alpha1.GitRepoStatus{
+						WebhookCommit: "12345abcdef",
+					},
+				},
+				ignoredGitRepo,
+			},
+			eventHeader:     "X-Github-Event",
+			eventValue:      "push",
+			body:            `{"ref":"refs/heads/main","after":"` + expectedCommit + `","repository":{"html_url":"https://[fd00::5]:3000/example/repo","ssh_url":"git@[fd00::5]:example/repo.git"}}`,
+			matchedRepoName: "intended-gitrepo",
+		},
+		// The web URL is on a different host than the SSH URL, so only the SSH
+		// URL can match these GitRepos.
+		"ssh URL with IPv6 literal host matches scp-style repo": {
+			gitRepos: []v1alpha1.GitRepo{
+				{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "intended-gitrepo",
+						Namespace: "my-namespace",
+					},
+					Spec: v1alpha1.GitRepoSpec{
+						Repo: "git@[fd00::6]:example/repo.git",
+					},
+					Status: v1alpha1.GitRepoStatus{
+						WebhookCommit: "12345abcdef",
+					},
+				},
+				ignoredGitRepo,
+			},
+			eventHeader:     "X-Github-Event",
+			eventValue:      "push",
+			body:            `{"ref":"refs/heads/main","after":"` + expectedCommit + `","repository":{"html_url":"https://[fd00::5]:3000/example/repo","ssh_url":"git@[fd00::6]:example/repo.git"}}`,
+			matchedRepoName: "intended-gitrepo",
+		},
+		"ssh URL with IPv6 literal host matches ssh repo with port": {
+			gitRepos: []v1alpha1.GitRepo{
+				{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "intended-gitrepo",
+						Namespace: "my-namespace",
+					},
+					Spec: v1alpha1.GitRepoSpec{
+						Repo: "ssh://git@[fd00::6]:2222/example/repo",
+					},
+					Status: v1alpha1.GitRepoStatus{
+						WebhookCommit: "12345abcdef",
+					},
+				},
+				ignoredGitRepo,
+			},
+			eventHeader:     "X-Github-Event",
+			eventValue:      "push",
+			body:            `{"ref":"refs/heads/main","after":"` + expectedCommit + `","repository":{"html_url":"https://[fd00::5]:3000/example/repo","ssh_url":"git@[fd00::6]:example/repo.git"}}`,
+			matchedRepoName: "intended-gitrepo",
+		},
 		// Same host for web and SSH (e.g. github.com): the two URLs must be
 		// deduplicated so the matching GitRepo is patched once, not twice.
 		"web and SSH URLs on the same host match once": {
@@ -1080,6 +1145,10 @@ func TestSSHURLToParsable(t *testing.T) {
 		"without user":          {in: "github-ssh.example.com:owner/repo.git", expected: ""},
 		"without colon":         {in: "git@github-ssh.example.com", expected: ""},
 		"empty path":            {in: "git@github-ssh.example.com:", expected: ""},
+		"scp-style IPv6 host":   {in: "git@[fd00::5]:owner/repo.git", expected: "ssh://git@[fd00::5]/owner/repo"},
+		"IPv6 host empty path":  {in: "git@[fd00::5]:", expected: ""},
+		"unclosed IPv6 bracket": {in: "git@[fd00::5:owner/repo", expected: ""},
+		"IPv6 host no colon":    {in: "git@[fd00::5]", expected: ""},
 	}
 
 	for name, tc := range cases {

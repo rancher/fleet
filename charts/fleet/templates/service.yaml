@@ -19,6 +19,7 @@ metadata:
     app: fleet-controller
 spec:
   type: ClusterIP
+  {{- with include "fleet.service-ip-families" $ }}{{ . | nindent 2 }}{{ end }}
   ports:
   - port: 8080
     targetPort: 8080
