@@ -4,16 +4,16 @@
 # before placing the binary on PATH.
 #
 # renovate: datasource=github-releases depName=crust-gather/crust-gather
-CRUST_GATHER_VERSION="v0.18.1"
+CRUST_GATHER_VERSION="v0.18.2"
 # Strip leading 'v' for the archive name
 CRUST_GATHER_VER="${CRUST_GATHER_VERSION#v}"
 
 # shellcheck disable=SC2034
-# renovate: datasource=github-release-attachments depName=crust-gather/crust-gather digestVersion=v0.18.1
-CRUST_GATHER_SUM_amd64="201fb3c3daa52a0782db0b1b3c8fbaa455b1a01c3711eaf7b432fa18b99db9b8"
+# renovate: datasource=github-release-attachments depName=crust-gather/crust-gather digestVersion=v0.18.2
+CRUST_GATHER_SUM_amd64="e1368356c802d70d849b30843672a0b68f92df8c40ed4f2c7530004c7aab86b9"
 # shellcheck disable=SC2034
-# renovate: datasource=github-release-attachments depName=crust-gather/crust-gather digestVersion=v0.18.1
-CRUST_GATHER_SUM_arm64="cb8d8025a31a1fc5d8187e9f3ecfeeb5f863ffd505d65a88ca38998c96a92d60"
+# renovate: datasource=github-release-attachments depName=crust-gather/crust-gather digestVersion=v0.18.2
+CRUST_GATHER_SUM_arm64="901759bfcb74b7400bc041a6348f425de0deda44dc1bb275094c5bfa4642137d"
 
 set -euo pipefail
 
