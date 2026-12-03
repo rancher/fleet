@@ -14,9 +14,11 @@ import (
 	"go.uber.org/mock/gomock"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/client-go/dynamic/fake"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -1616,6 +1618,78 @@ func Test_HelmOpFiltering(t *testing.T) {
 	}
 
 	t.Logf("Archive contains %d entries (expected 5)", len(entries))
+}
+
+func Test_addOtherNamespaceResources_Policies(t *testing.T) {
+	scheme := runtime.NewScheme()
+	utilruntime.Must(v1alpha1.AddToScheme(scheme))
+	policyResource := schema.GroupResource{Group: "fleet.cattle.io", Resource: "policies"}
+	serverErr := apierrors.NewInternalError(errors.New("API server error"))
+
+	tests := []struct {
+		name    string
+		options Options
+		listErr error
+		want    []string
+		wantErr error
+	}{
+		{
+			name:    "single workspace",
+			options: Options{Namespace: "team-a"},
+			want:    []string{"policies_team-a_workloads"},
+		},
+		{
+			name:    "all workspaces",
+			options: Options{AllNamespaces: true},
+			want:    []string{"policies_team-a_workloads", "policies_team-b_workloads"},
+		},
+		{name: "CRD unavailable", listErr: apierrors.NewNotFound(policyResource, "")},
+		{name: "access denied", listErr: apierrors.NewForbidden(policyResource, "", errors.New("list denied"))},
+		{name: "server error", listErr: serverErr, wantErr: serverErr},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := t.Context()
+			d := fake.NewSimpleDynamicClient(scheme,
+				&v1alpha1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "workloads", Namespace: "team-a"}},
+				&v1alpha1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "workloads", Namespace: "team-b"}},
+				&v1alpha1.GitRepoRestriction{ObjectMeta: metav1.ObjectMeta{Name: "legacy", Namespace: "team-a"}},
+			)
+			if tt.listErr != nil {
+				d.PrependReactor("list", "policies", func(k8stesting.Action) (bool, runtime.Object, error) {
+					return true, nil, tt.listErr
+				})
+			}
+
+			var archive bytes.Buffer
+			w := tar.NewWriter(&archive)
+			if err := addOtherNamespaceResources(ctx, d, log.FromContext(ctx), w, tt.options); !errors.Is(err, tt.wantErr) {
+				t.Fatalf("failed to add namespace resources, got %v, want %v", err, tt.wantErr)
+			}
+			if err := w.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			r := tar.NewReader(&archive)
+			var entries []string
+			for {
+				header, err := r.Next()
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				entries = append(entries, header.Name)
+			}
+			slices.Sort(entries)
+			want := append([]string{"gitreporestrictions_team-a_legacy"}, tt.want...)
+			if !slices.Equal(entries, want) {
+				t.Errorf("archive entries = %v, want %v", entries, want)
+			}
+		})
+	}
 }
 
 func Test_addFilteredHelmOps(t *testing.T) {
