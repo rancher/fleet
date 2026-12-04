@@ -1,0 +1,30 @@
+name: Validate publiccode.yml
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'publiccode.yml'
+  pull_request:
+    paths:
+      - 'publiccode.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: publiccode.yml validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run publiccode-parser-action
+        uses: publiccodeyml/publiccode-parser-action@7aad3960f48f433a1cfdd4ee1c6103b8d240354b # v1.7.0
+        with:
+          publiccode: 'publiccode.yml'
+          no-network: true # Check the local file references, but not the remote ones
