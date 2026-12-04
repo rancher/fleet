@@ -66,6 +66,36 @@
         }
       }
     },
+    "service": {
+      "type": "object",
+      "properties": {
+        "ipFamilyPolicy": {
+          "type": "string",
+          "enum": ["", "SingleStack", "PreferDualStack", "RequireDualStack"]
+        },
+        "ipFamilies": {
+          "type": "array",
+          "maxItems": 2,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": ["IPv4", "IPv6"]
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "ipFamilies": { "minItems": 2 }
+        },
+        "required": ["ipFamilies"]
+      },
+      "then": {
+        "properties": {
+          "ipFamilyPolicy": { "enum": ["PreferDualStack", "RequireDualStack"] }
+        },
+        "required": ["ipFamilyPolicy"]
+      }
+    },
     "leaderElection": {
       "type": "object",
       "properties": {

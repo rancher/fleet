@@ -1,0 +1,162 @@
+suite: test service IP families
+templates:
+  - service.yaml
+  - service_gitjob.yaml
+tests:
+  - it: should not set IP family fields by default
+    asserts:
+      - notExists:
+          path: spec.ipFamilyPolicy
+      - notExists:
+          path: spec.ipFamilies
+
+  - it: should set IP family policy and families on all services
+    set:
+      service:
+        ipFamilyPolicy: PreferDualStack
+        ipFamilies:
+          - IPv4
+          - IPv6
+    asserts:
+      - equal:
+          path: spec.ipFamilyPolicy
+          value: PreferDualStack
+      - equal:
+          path: spec.ipFamilies
+          value:
+            - IPv4
+            - IPv6
+
+  - it: should set IP family fields on gitjob service
+    template: service_gitjob.yaml
+    documentSelector:
+      path: metadata.name
+      value: gitjob
+    set:
+      service:
+        ipFamilyPolicy: RequireDualStack
+        ipFamilies:
+          - IPv6
+          - IPv4
+    asserts:
+      - equal:
+          path: spec.ipFamilyPolicy
+          value: RequireDualStack
+      - equal:
+          path: spec.ipFamilies
+          value:
+            - IPv6
+            - IPv4
+
+  - it: should set IP family fields on sharded services
+    set:
+      shards:
+        - id: shard0
+        - id: shard1
+      service:
+        ipFamilyPolicy: PreferDualStack
+    asserts:
+      - hasDocuments:
+          count: 3
+        template: service.yaml
+      - hasDocuments:
+          count: 4
+        template: service_gitjob.yaml
+      - equal:
+          path: spec.ipFamilyPolicy
+          value: PreferDualStack
+
+  - it: should only set ipFamilyPolicy when ipFamilies is empty
+    set:
+      service:
+        ipFamilyPolicy: PreferDualStack
+    asserts:
+      - equal:
+          path: spec.ipFamilyPolicy
+          value: PreferDualStack
+      - notExists:
+          path: spec.ipFamilies
+
+  - it: should only set ipFamilies when ipFamilyPolicy is empty
+    set:
+      service:
+        ipFamilies:
+          - IPv6
+    asserts:
+      - notExists:
+          path: spec.ipFamilyPolicy
+      - equal:
+          path: spec.ipFamilies
+          value:
+            - IPv6
+
+  - it: should reject an invalid ipFamilyPolicy
+    set:
+      service:
+        ipFamilyPolicy: DualStack
+    asserts:
+      - failedTemplate: {}
+
+  - it: should reject an invalid IP family
+    set:
+      service:
+        ipFamilies:
+          - IPv5
+    asserts:
+      - failedTemplate: {}
+
+  - it: should reject two IP families with SingleStack
+    set:
+      service:
+        ipFamilyPolicy: SingleStack
+        ipFamilies:
+          - IPv4
+          - IPv6
+    asserts:
+      - failedTemplate: {}
+
+  - it: should reject two IP families without ipFamilyPolicy
+    set:
+      service:
+        ipFamilies:
+          - IPv4
+          - IPv6
+    asserts:
+      - failedTemplate: {}
+
+  - it: should reject two IP families with an empty ipFamilyPolicy
+    set:
+      service:
+        ipFamilyPolicy: ""
+        ipFamilies:
+          - IPv4
+          - IPv6
+    asserts:
+      - failedTemplate: {}
+
+  - it: should accept one IP family with RequireDualStack
+    set:
+      service:
+        ipFamilyPolicy: RequireDualStack
+        ipFamilies:
+          - IPv6
+    asserts:
+      - equal:
+          path: spec.ipFamilyPolicy
+          value: RequireDualStack
+      - equal:
+          path: spec.ipFamilies
+          value:
+            - IPv6
+
+  - it: should accept one IP family with SingleStack
+    set:
+      service:
+        ipFamilyPolicy: SingleStack
+        ipFamilies:
+          - IPv6
+    asserts:
+      - equal:
+          path: spec.ipFamilies
+          value:
+            - IPv6

@@ -175,6 +175,19 @@ gitops:
 metrics:
   enabled: true
 
+# IP family settings for all Services created by this chart (gitjob,
+# monitoring-gitjob and monitoring-fleet-controller, including per-shard copies).
+# When left empty, Kubernetes defaults apply: SingleStack, using the cluster's
+# primary IP family.
+# Ref: https://kubernetes.io/docs/concepts/services-networking/dual-stack/
+service:
+  # One of SingleStack, PreferDualStack or RequireDualStack.
+  ipFamilyPolicy: ""
+  # Ordered list of IP families, e.g. [IPv4, IPv6] or [IPv6]. The first entry
+  # is the primary family, which cannot be changed on an existing Service.
+  # Two families require ipFamilyPolicy PreferDualStack or RequireDualStack.
+  ipFamilies: []
+
 debug: false
 debugLevel: 0
 propagateDebugSettingsToAgents: true
