@@ -222,9 +222,9 @@ jobs:
         if: ${{ env.IS_HOTFIX == 'false' }}
         env:
           # renovate: datasource=github-releases depName=rancher/cargueiro
-          CARGUEIRO_VERSION: v0.2.9
-          # renovate: datasource=github-release-attachments depName=rancher/cargueiro digestVersion=v0.2.9
-          CARGUEIRO_SUM: 55a1a779cf12c7f4ea1d06bd498c3f5e42c9a0290689e244b064138cf8e35c27
+          CARGUEIRO_VERSION: v0.3.0
+          # renovate: datasource=github-release-attachments depName=rancher/cargueiro digestVersion=v0.3.0
+          CARGUEIRO_SUM: ce99e579f27ee81599c0fa60452049010a71ce1c179890417058d5e0165245fd
         run: |
           set -euo pipefail
           curl -sSfL \
