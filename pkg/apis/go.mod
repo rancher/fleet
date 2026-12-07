@@ -6,8 +6,8 @@ toolchain go1.26.11
 
 require (
 	github.com/rancher/wrangler/v3 v3.7.0
-	k8s.io/api v0.36.6
-	k8s.io/apimachinery v0.36.6
+	k8s.io/api v0.36.7
+	k8s.io/apimachinery v0.36.7
 )
 
 require (
