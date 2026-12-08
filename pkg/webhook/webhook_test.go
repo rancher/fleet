@@ -594,6 +594,9 @@ func TestFailedGitRepoDoesNotBlockOthers(t *testing.T) {
 		wantStatus    int
 		webhookCommit string // initial Status.WebhookCommit of the authenticated GitRepo
 		wantPatched   bool
+		// Secret reads: one per distinct secret, as GitRepos sharing a secret
+		// share the authentication outcome. Defaults to 2.
+		wantAuthed int
 	}{
 		"no secret": {
 			wantStatus:  http.StatusUnauthorized,
@@ -621,6 +624,8 @@ func TestFailedGitRepoDoesNotBlockOthers(t *testing.T) {
 			failPatch:     true,
 			wantStatus:    http.StatusInternalServerError,
 			wantPatched:   true,
+			// both GitRepos use own-secret
+			wantAuthed: 1,
 		},
 	}
 
@@ -700,8 +705,12 @@ func TestFailedGitRepoDoesNotBlockOthers(t *testing.T) {
 			if status := rr.Code; status != tt.wantStatus {
 				t.Fatalf("handler returned wrong status code: got %v want %v", status, tt.wantStatus)
 			}
-			if authenticateCount != 2 {
-				t.Errorf("expected 2 authentications, one per GitRepo: got %d", authenticateCount)
+			wantAuthed := tt.wantAuthed
+			if wantAuthed == 0 {
+				wantAuthed = 2
+			}
+			if authenticateCount != wantAuthed {
+				t.Errorf("expected %d secret reads, one per distinct secret: got %d", wantAuthed, authenticateCount)
 			}
 
 			// LastWebhookTime and PollingInterval are only ever written by the

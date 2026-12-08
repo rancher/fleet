@@ -166,6 +166,11 @@ func (w *Webhook) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	// the web host, github.com). Track the GitRepos already processed in `seen` so
 	// each is processed once per request, no matter how many URLs resolve to it.
 	seen := make(map[types.NamespacedName]struct{})
+	type secretAuthResult struct {
+		ok  bool
+		err error
+	}
+	authBySecret := make(map[types.NamespacedName]secretAuthResult)
 	var rejected int
 	var authErr error // most severe authentication failure
 	for _, repo := range repoURLs {
@@ -213,20 +218,25 @@ func (w *Webhook) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			// Authenticate the request against this GitRepo's secret, even if the
 			// GitRepo is already up to date: the response depends on the outcome
 			// for each matching GitRepo, not only for those that changed.
-			ok, err := w.authenticate(ctx, r, body, gitrepo)
-			if err != nil {
+			key := w.secretKey(gitrepo)
+			res, secretCached := authBySecret[key]
+			if !secretCached {
+				res.ok, res.err = w.authenticate(ctx, r, body, gitrepo)
+				authBySecret[key] = res
+			}
+			if res.err != nil {
 				// Skip only this GitRepo, like an unauthenticated one: a broken
 				// secret on one GitRepo must not block the others.
-				w.log.Error(err, "Webhook authentication failed",
+				w.log.Error(res.err, "Webhook authentication failed",
 					"gitrepo", gitrepo.Name,
 					"namespace", gitrepo.Namespace,
 				)
-				if hasPrecedence(authErr, err) {
-					authErr = err
+				if hasPrecedence(authErr, res.err) {
+					authErr = res.err
 				}
 				continue
 			}
-			if !ok {
+			if !res.ok {
 				// see #5297, #5712
 				w.log.Info(
 					"Rejected unauthenticated webhook call. Configure GitRepo.spec.webhookSecret or create the global \"gitjob-webhook\" secret to authenticate this GitRepo.",
@@ -287,19 +297,20 @@ func (w *Webhook) logAndReturn(rw http.ResponseWriter, err error) {
 	http.Error(rw, "Webhook processing failed", getErrorCodeFromErr(err))
 }
 
-func (w *Webhook) getSecret(ctx context.Context, gitrepo fleet.GitRepo) (*corev1.Secret, error) {
-	// global secret first (for backward compatibility)
-	secretName := webhookSecretName
-	ns := w.namespace
-	mustExist := false
+// secretKey returns the webhook secret of gitrepo: the one named in its spec,
+// which takes precedence, or else the global one (for backward compatibility).
+func (w *Webhook) secretKey(gitrepo fleet.GitRepo) types.NamespacedName {
 	if gitrepo.Spec.WebhookSecret != "" {
-		// the gitrepo secret takes preference over the global one
-		secretName = gitrepo.Spec.WebhookSecret
-		ns = gitrepo.Namespace
-		mustExist = true // when the secret has been defined in the GitRepo it must exist
+		return types.NamespacedName{Name: gitrepo.Spec.WebhookSecret, Namespace: gitrepo.Namespace}
 	}
+	return types.NamespacedName{Name: webhookSecretName, Namespace: w.namespace}
+}
+
+func (w *Webhook) getSecret(ctx context.Context, gitrepo fleet.GitRepo) (*corev1.Secret, error) {
+	key := w.secretKey(gitrepo)
+	mustExist := gitrepo.Spec.WebhookSecret != ""
 	var secret corev1.Secret
-	err := w.client.Get(ctx, types.NamespacedName{Name: secretName, Namespace: ns}, &secret)
+	err := w.client.Get(ctx, key, &secret)
 	if err != nil {
 		if !apierrors.IsNotFound(err) {
 			return nil, err
@@ -307,7 +318,7 @@ func (w *Webhook) getSecret(ctx context.Context, gitrepo fleet.GitRepo) (*corev1
 		if !mustExist {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("secret %q in namespace %q does not exist", secretName, ns)
+		return nil, fmt.Errorf("secret %q in namespace %q does not exist", key.Name, key.Namespace)
 	}
 	return &secret, nil
 }
