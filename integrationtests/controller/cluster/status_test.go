@@ -7,6 +7,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/rancher/fleet/integrationtests/utils"
+	"github.com/rancher/fleet/internal/names"
 
 	"github.com/rancher/fleet/pkg/apis/fleet.cattle.io/v1alpha1"
 
@@ -31,7 +32,7 @@ var _ = Describe("Cluster Status Fields", func() {
 
 	When("Bundledeployments are added", func() {
 		BeforeEach(func() {
-			cluster, err := utils.CreateCluster(ctx, k8sClient, "cluster", namespace, nil, namespace)
+			cluster, err := utils.CreateCluster(ctx, k8sClient, "cluster", namespace, nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(cluster).To(Not(BeNil()))
 
@@ -124,7 +125,7 @@ var _ = Describe("Cluster Status Fields", func() {
 			By("Preparing the bundledeployments so the bundles get to 'Ready' state")
 			bd := &v1alpha1.BundleDeployment{}
 			Eventually(func() error {
-				err = k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: "gitrepo-bundle"}, bd)
+				err = k8sClient.Get(ctx, types.NamespacedName{Namespace: names.ClusterNamespace(namespace, "cluster"), Name: "gitrepo-bundle"}, bd)
 				if err != nil {
 					return err
 				}
@@ -136,7 +137,7 @@ var _ = Describe("Cluster Status Fields", func() {
 			}).ShouldNot(HaveOccurred())
 
 			Eventually(func() error {
-				err = k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: "gitrepo-bundle"}, bd)
+				err = k8sClient.Get(ctx, types.NamespacedName{Namespace: names.ClusterNamespace(namespace, "cluster"), Name: "gitrepo-bundle"}, bd)
 				if err != nil {
 					return err
 				}
@@ -146,7 +147,7 @@ var _ = Describe("Cluster Status Fields", func() {
 
 			bd = &v1alpha1.BundleDeployment{}
 			Eventually(func() error {
-				err = k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: "helmop-bundle"}, bd)
+				err = k8sClient.Get(ctx, types.NamespacedName{Namespace: names.ClusterNamespace(namespace, "cluster"), Name: "helmop-bundle"}, bd)
 				if err != nil {
 					return err
 				}
@@ -158,7 +159,7 @@ var _ = Describe("Cluster Status Fields", func() {
 			}).ShouldNot(HaveOccurred())
 
 			Eventually(func() error {
-				err = k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: "helmop-bundle"}, bd)
+				err = k8sClient.Get(ctx, types.NamespacedName{Namespace: names.ClusterNamespace(namespace, "cluster"), Name: "helmop-bundle"}, bd)
 				if err != nil {
 					return err
 				}
