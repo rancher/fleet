@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-logr/logr/funcr"
 	"go.uber.org/mock/gomock"
 
 	corev1 "k8s.io/api/core/v1"
@@ -1624,14 +1625,17 @@ func Test_addOtherNamespaceResources_Policies(t *testing.T) {
 	scheme := runtime.NewScheme()
 	utilruntime.Must(v1alpha1.AddToScheme(scheme))
 	policyResource := schema.GroupResource{Group: "fleet.cattle.io", Resource: "policies"}
+	notFoundErr := apierrors.NewNotFound(policyResource, "")
 	serverErr := apierrors.NewInternalError(errors.New("API server error"))
 
 	tests := []struct {
-		name    string
-		options Options
-		listErr error
-		want    []string
-		wantErr error
+		name      string
+		options   Options
+		listErr   error
+		verbosity int
+		want      []string
+		wantErr   error
+		wantLog   []string
 	}{
 		{
 			name:    "single workspace",
@@ -1643,8 +1647,18 @@ func Test_addOtherNamespaceResources_Policies(t *testing.T) {
 			options: Options{AllNamespaces: true},
 			want:    []string{"policies_team-a_workloads", "policies_team-b_workloads"},
 		},
-		{name: "CRD unavailable", listErr: apierrors.NewNotFound(policyResource, "")},
-		{name: "access denied", listErr: apierrors.NewForbidden(policyResource, "", errors.New("list denied"))},
+		{name: "CRD unavailable", listErr: notFoundErr},
+		{
+			name:      "CRD unavailable at debug level",
+			listErr:   notFoundErr,
+			verbosity: 1,
+			wantLog:   []string{"Fleet Policies are not served"},
+		},
+		{
+			name:    "access denied",
+			listErr: apierrors.NewForbidden(policyResource, "", errors.New("list denied")),
+			wantLog: []string{"no permission to list them", "list denied"},
+		},
 		{name: "server error", listErr: serverErr, wantErr: serverErr},
 	}
 
@@ -1662,10 +1676,24 @@ func Test_addOtherNamespaceResources_Policies(t *testing.T) {
 				})
 			}
 
+			var logs strings.Builder
+			logger := funcr.New(func(_, args string) {
+				logs.WriteString(args)
+				logs.WriteByte('\n')
+			}, funcr.Options{Verbosity: tt.verbosity})
+
 			var archive bytes.Buffer
 			w := tar.NewWriter(&archive)
-			if err := addOtherNamespaceResources(ctx, d, log.FromContext(ctx), w, tt.options); !errors.Is(err, tt.wantErr) {
+			if err := addOtherNamespaceResources(ctx, d, logger, w, tt.options); !errors.Is(err, tt.wantErr) {
 				t.Fatalf("failed to add namespace resources, got %v, want %v", err, tt.wantErr)
+			}
+			if len(tt.wantLog) == 0 && logs.Len() != 0 {
+				t.Errorf("unexpected log output: %s", logs.String())
+			}
+			for _, want := range tt.wantLog {
+				if !strings.Contains(logs.String(), want) {
+					t.Errorf("log output %q is missing %q", logs.String(), want)
+				}
 			}
 			if err := w.Close(); err != nil {
 				t.Fatal(err)

@@ -815,12 +815,15 @@ func addOtherNamespaceResources(ctx context.Context, d dynamic.Interface, logger
 			return fmt.Errorf("failed to add %s to archive: %w", t, err)
 		}
 	}
-	// Older Fleet versions may not serve Policies, and the caller may not have list access.
 	if err := addObjectsToArchive(ctx, d, logger, "policies", w, opt); err != nil {
-		if !apierrors.IsNotFound(err) && !apierrors.IsForbidden(err) {
+		switch {
+		case apierrors.IsNotFound(err):
+			logger.V(1).Info("Fleet Policies are not served by this Fleet version, skipping")
+		case apierrors.IsForbidden(err):
+			logger.Info("Skipping Fleet Policies: no permission to list them", "error", err.Error())
+		default:
 			return fmt.Errorf("failed to add policies to archive: %w", err)
 		}
-		logger.Info("Could not collect all Fleet Policies", "reason", err.Error())
 	}
 	return nil
 }
