@@ -19,6 +19,7 @@ import (
 	"github.com/rancher/fleet/internal/cmd/controller/target"
 	"github.com/rancher/fleet/internal/helmvalues"
 	"github.com/rancher/fleet/internal/mocks"
+	"github.com/rancher/fleet/internal/names"
 	fleetv1 "github.com/rancher/fleet/pkg/apis/fleet.cattle.io/v1alpha1"
 	"github.com/rancher/fleet/pkg/sharding"
 	"github.com/rancher/wrangler/v3/pkg/genericcondition"
@@ -1266,6 +1267,10 @@ func (r *secretNotFoundReader) Get(ctx context.Context, key client.ObjectKey, ob
 // reconciler skeleton used by both race-condition tests. The caller provides
 // the client.Reader that the real Targets() manager will use; this is the
 // single injection point that distinguishes the bug scenario from the control.
+// raceTestClusterNS is the computed cluster namespace of the Cluster
+// fleet-default/cluster-one used by setupBundleRaceTest.
+var raceTestClusterNS = names.ClusterNamespace("fleet-default", "cluster-one")
+
 func setupBundleRaceTest(t *testing.T, reader client.Reader, helmValues map[string]interface{}) (
 	fakeClient client.Client,
 	r *reconciler.BundleReconciler,
@@ -1281,7 +1286,6 @@ func setupBundleRaceTest(t *testing.T, reader client.Reader, helmValues map[stri
 		bundleName  = "my-bundle"
 		bundleNS    = "fleet-default"
 		clusterName = "cluster-one"
-		clusterNS   = "cluster-one-ns"
 	)
 
 	bundle := &fleetv1.Bundle{
@@ -1306,8 +1310,9 @@ func setupBundleRaceTest(t *testing.T, reader client.Reader, helmValues map[stri
 		},
 	}
 
-	// Cluster must live in bundleNS so Targets() finds it, and its
-	// Status.Namespace must point to the namespace where BDs are created.
+	// Cluster must live in bundleNS so Targets() finds it. BDs are created
+	// in its computed cluster namespace.
+	clusterNS := raceTestClusterNS
 	cluster := &fleetv1.Cluster{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      clusterName,
@@ -1362,9 +1367,9 @@ func setupBundleRaceTest(t *testing.T, reader client.Reader, helmValues map[stri
 // the original correct secret is never overwritten. The agent sees
 // WaitingForValues=true and skips reconciliation until the flag is cleared.
 func TestReconcile_OptionsSecretNotFound_ValuesPreserved(t *testing.T) {
+	clusterNS := raceTestClusterNS
 	const (
 		bundleName = "my-bundle"
-		clusterNS  = "cluster-one-ns"
 	)
 
 	bugReader := &secretNotFoundReader{
@@ -1487,9 +1492,9 @@ func TestReconcile_OptionsSecretNotFound_ValuesPreserved(t *testing.T) {
 // The reader is the plain fake client, so Targets() finds the secret and
 // calls SetOptions — no race condition occurs.
 func TestReconcile_WithOptionsSecret_ValuesPreserved(t *testing.T) {
+	clusterNS := raceTestClusterNS
 	const (
 		bundleName = "my-bundle"
-		clusterNS  = "cluster-one-ns"
 	)
 
 	helmValues := map[string]interface{}{
@@ -1565,5 +1570,66 @@ func TestReconcile_WithOptionsSecret_ValuesPreserved(t *testing.T) {
 	}
 	if diff := cmp.Diff(helmValues, testBD.Spec.StagedOptions.Helm.Values.Data); diff != "" {
 		t.Fatalf("SetOptions restored staged options values mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// TestReconcile_IgnoresClusterStatusNamespace verifies that BundleDeployments
+// and their options secrets are placed in the computed cluster namespace, and
+// that existing BundleDeployments are matched to their cluster by it. The agent
+// of a cluster may patch its Cluster's status, so here cluster-one's status
+// names the cluster namespace of another cluster, victim, which exists.
+func TestReconcile_IgnoresClusterStatusNamespace(t *testing.T) {
+	const (
+		bundleName = "my-bundle"
+		bundleNS   = "fleet-default"
+	)
+	victimNS := names.ClusterNamespace(bundleNS, "victim")
+
+	fakeClient, r, req := setupBundleRaceTest(t, nil, map[string]any{"replicas": float64(3)})
+	ctx := context.Background()
+
+	victim := &fleetv1.Cluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "victim", Namespace: bundleNS},
+		Status:     fleetv1.ClusterStatus{Namespace: victimNS},
+	}
+	if err := fakeClient.Create(ctx, victim); err != nil {
+		t.Fatalf("creating cluster victim: %v", err)
+	}
+	if err := fakeClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: victimNS}}); err != nil {
+		t.Fatalf("creating namespace %s: %v", victimNS, err)
+	}
+	clusterOne := &fleetv1.Cluster{}
+	if err := fakeClient.Get(ctx, types.NamespacedName{Namespace: bundleNS, Name: "cluster-one"}, clusterOne); err != nil {
+		t.Fatalf("getting cluster-one: %v", err)
+	}
+	clusterOne.Status.Namespace = victimNS
+	if err := fakeClient.Update(ctx, clusterOne); err != nil {
+		t.Fatalf("pointing the status of cluster-one at %s: %v", victimNS, err)
+	}
+
+	assertPlacement := func(t *testing.T) {
+		t.Helper()
+		for ns, cluster := range map[string]string{raceTestClusterNS: "cluster-one", victimNS: "victim"} {
+			key := types.NamespacedName{Namespace: ns, Name: bundleName}
+			bd := &fleetv1.BundleDeployment{}
+			if err := fakeClient.Get(ctx, key, bd); err != nil {
+				t.Fatalf("BundleDeployment %s: %v", key, err)
+			}
+			if got := bd.Labels[fleetv1.ClusterLabel]; got != cluster {
+				t.Errorf("BundleDeployment %s belongs to cluster %q, want %q", key, got, cluster)
+			}
+			if err := fakeClient.Get(ctx, key, &corev1.Secret{}); err != nil {
+				t.Errorf("options secret %s: %v", key, err)
+			}
+		}
+	}
+
+	// The first reconcile creates the BundleDeployments, the second one
+	// matches the existing ones to the targets.
+	for i := 1; i <= 2; i++ {
+		if _, err := r.Reconcile(ctx, req); err != nil {
+			t.Fatalf("reconcile %d: %v", i, err)
+		}
+		assertPlacement(t)
 	}
 }

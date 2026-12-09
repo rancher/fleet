@@ -18,4 +18,6 @@ extend-exclude = [
 extend-ignore-re = [
     "-{5}BEGIN RSA PRIVATE KEY-{5}(?:$|[^-]{63,}-{5}END)",
     "-{5}BEGIN PRIVATE KEY-{5}(?:$|[^-]{63,}-{5}END)",
+    # cluster namespace names end in a hex hash, see names.ClusterNamespace
+    '\bcluster-[0-9a-z-]+-[0-9a-f]{12}\b',
 ]
