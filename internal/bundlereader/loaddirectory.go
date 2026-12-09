@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/hashicorp/go-getter"
+	urlhelper "github.com/hashicorp/go-getter/helper/url"
 	"github.com/rancher/fleet/internal/content"
 	"github.com/rancher/fleet/internal/helmupdater"
 	fleet "github.com/rancher/fleet/pkg/apis/fleet.cattle.io/v1alpha1"
@@ -26,6 +27,16 @@ import (
 )
 
 const helmRepoURLRegexUIHint = "helmRepoURLRegex is empty, so Helm credentials were not forwarded; set spec.helmRepoURLRegex to allow credential forwarding"
+
+var (
+	// ErrNotWithinRoot is returned by CheckWithinRoot for any path that does not
+	// resolve to an existing location inside the root directory.
+	ErrNotWithinRoot = errors.New("path does not resolve to an existing location inside the repository directory")
+
+	// forcedGetterRegexp matches a forced getter, as in "git::https://...",
+	// like go-getter does.
+	forcedGetterRegexp = regexp.MustCompile(`^([A-Za-z0-9]+)::(.+)$`)
+)
 
 // ignoreTree represents a tree of ignored paths (read from .fleetignore files), each node being a directory.
 // It provides a means for ignored paths to be propagated down the tree, but not between subdirectories of a same
@@ -170,7 +181,13 @@ func readFleetIgnore(path string) ([]string, error) {
 func loadDirectory(ctx context.Context, opts loadOpts, dir directory) ([]fleet.BundleResource, error) {
 	var resources []fleet.BundleResource
 
-	files, err := GetContent(ctx, dir.base, dir.source, dir.version, dir.auth, opts.disableDepsUpdate, opts.ignoreApplyConfigs)
+	// Local sources, such as a helm.chart path in fleet.yaml, must not read
+	// files outside the repository checkout.
+	if err := checkLocalSource(opts.checkoutRoot, dir.base, dir.source); err != nil {
+		return nil, err
+	}
+
+	files, err := getContent(ctx, dir.base, dir.source, dir.version, dir.auth, opts.disableDepsUpdate, opts.ignoreApplyConfigs, opts.checkoutRoot)
 	if err != nil {
 		return nil, maybeAddHelmRepoURLRegexHint(err, dir)
 	}
@@ -211,6 +228,15 @@ func maybeAddHelmRepoURLRegexHint(err error, dir directory) error {
 
 // GetContent uses go-getter (and Helm for OCI) to read the files from directories and servers.
 func GetContent(ctx context.Context, base, source, version string, auth Auth, disableDepsUpdate bool, ignoreApplyConfigs []string) (map[string][]byte, error) {
+	return getContent(ctx, base, source, version, auth, disableDepsUpdate, ignoreApplyConfigs, "")
+}
+
+// getContent is GetContent with an optional checkoutRoot. If set, the local
+// ("file://") dependencies Helm packages into a chart must stay within the
+// checkout for content read in place from it, or within the fetched content
+// otherwise, see checkLocalDependencies. Symlinked files must resolve to the
+// same place.
+func getContent(ctx context.Context, base, source, version string, auth Auth, disableDepsUpdate bool, ignoreApplyConfigs []string, checkoutRoot string) (map[string][]byte, error) { //nolint:gocyclo // the checkout root checks are kept inline to keep the backport close to the original fix
 	temp, err := os.MkdirTemp("", "fleet")
 	if err != nil {
 		return nil, err
@@ -236,6 +262,20 @@ func GetContent(ctx context.Context, base, source, version string, auth Auth, di
 		return nil, err
 	}
 
+	// With a checkout root, a requested subdirectory ("//subdir") is not left
+	// to go-getter: when copying it, go-getter follows a symlink at the
+	// subdirectory itself and expands globs. The source is fetched whole, and
+	// the subdirectory is resolved and checked below. It is split off after
+	// detection, because a detector can add one, as for
+	// "github.com/org/repo/subdir".
+	var subDir string
+	if checkoutRoot != "" {
+		if source, err = getter.Detect(source, base, getter.Detectors); err != nil {
+			return nil, fmt.Errorf("retrieving file from %q: %w", orgSource, err)
+		}
+		source, subDir = getter.SourceDirSubdir(source)
+	}
+
 	if auth.SSHPrivateKey != nil {
 		if !strings.ContainsAny(source, "?") {
 			source += "?"
@@ -258,6 +298,9 @@ func GetContent(ctx context.Context, base, source, version string, auth Auth, di
 	}
 
 	httpGetter := newHttpGetter(auth)
+	// X-Terraform-Get headers and terraform-get meta tags point to another
+	// source, which can be a local path outside the checkout.
+	httpGetter.XTerraformGetDisabled = checkoutRoot != ""
 	getters["http"] = httpGetter
 	getters["https"] = httpGetter
 
@@ -277,8 +320,37 @@ func GetContent(ctx context.Context, base, source, version string, auth Auth, di
 	files := map[string][]byte{}
 
 	// dereference link if possible
+	// A local directory is linked rather than copied, and read in place.
+	// Anything else, such as a download or an extracted archive, is a copy
+	// in temp.
+	depRoot := temp
 	if dest, err := os.Readlink(temp); err == nil {
 		temp = dest
+		depRoot = checkoutRoot
+		if checkoutRoot != "" {
+			// The link target is the source as written, which may contain
+			// "link/..". Walk the directory it resolves to, so that what is
+			// read is what was checked.
+			if temp, err = filepath.EvalSymlinks(dest); err != nil || CheckWithinRoot(checkoutRoot, temp) != nil {
+				return nil, errInvalidSource(orgSource)
+			}
+		}
+	}
+	if subDir != "" {
+		// Like go-getter, the subdirectory may be a glob matching a single
+		// path. It must resolve within depRoot. Reject it before globbing if
+		// it leaves the content, so that the error does not reveal whether
+		// something exists outside.
+		if !pathWithinDir(temp, filepath.Join(temp, subDir)) {
+			return nil, errInvalidSource(orgSource)
+		}
+		match, err := getter.SubdirGlob(temp, subDir)
+		if err != nil {
+			return nil, fmt.Errorf("retrieving file from %q: %w", orgSource, err)
+		}
+		if temp, err = filepath.EvalSymlinks(match); err != nil || CheckWithinRoot(depRoot, temp) != nil {
+			return nil, errInvalidSource(orgSource)
+		}
 	}
 
 	ignoredPaths := ignoreTree{path: temp}
@@ -307,7 +379,16 @@ func GetContent(ctx context.Context, base, source, version string, auth Auth, di
 			// If the folder is a helm chart and dependency updates are not disabled,
 			// try to update possible dependencies.
 			if !disableDepsUpdate && helmupdater.ChartYAMLExists(path) {
-				if err = helmupdater.UpdateHelmDependencies(path); err != nil {
+				var checkLocalDeps func([]string) error
+				if checkoutRoot != "" {
+					// Helm loads the chart following symlinks, before the
+					// walk below checks its files. Check them first.
+					if err := checkTreeWithinRoot(depRoot, path); err != nil {
+						return fmt.Errorf("chart %q: %w", name, err)
+					}
+					checkLocalDeps = checkLocalDependencies(depRoot, path)
+				}
+				if err = helmupdater.UpdateHelmDependencies(path, checkLocalDeps); err != nil {
 					return fmt.Errorf("updating helm dependencies: %w", err)
 				}
 			}
@@ -326,6 +407,16 @@ func GetContent(ctx context.Context, base, source, version string, auth Auth, di
 		// Skip hidden files
 		if strings.HasPrefix(filepath.Base(name), ".") {
 			return nil
+		}
+
+		// With a checkout root, a symlinked file must resolve within the
+		// checkout for content read in place from it, or within the fetched
+		// content otherwise, so that the bundle cannot include files such as
+		// secrets mounted into the git job pod.
+		if checkoutRoot != "" && info.Type()&os.ModeSymlink != 0 {
+			if err := CheckWithinRoot(depRoot, path); err != nil {
+				return fmt.Errorf("symlink %q: %w", name, ErrNotWithinRoot)
+			}
 		}
 
 		content, err := os.ReadFile(path)
@@ -424,6 +515,188 @@ func downloadOCIChart(name, version, path string, auth Auth) (string, error) {
 	}
 
 	return saved, nil
+}
+
+// CheckWithinRoot returns an error unless p is root or lies below it, both
+// before and after resolving symlinks. Relative paths are resolved against
+// the working directory. The lexical check runs first so that paths outside
+// root are rejected without touching them. A path that escapes root and a
+// path that cannot be resolved get the same error, so that the result never
+// reveals whether something outside root exists.
+func CheckWithinRoot(root, p string) error {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return fmt.Errorf("resolving root %q: %w", root, err)
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return fmt.Errorf("resolving root %q: %w", root, err)
+	}
+	notWithinRoot := fmt.Errorf("%q: %w", p, ErrNotWithinRoot)
+	absPath, err := filepath.Abs(p)
+	if err != nil || !pathWithinDir(absRoot, absPath) {
+		return notWithinRoot
+	}
+	resolvedPath, err := filepath.EvalSymlinks(absPath)
+	if err != nil || !pathWithinDir(resolvedRoot, resolvedPath) {
+		return notWithinRoot
+	}
+	return nil
+}
+
+// checkLocalDependencies returns a check for the local ("file://")
+// dependencies of the chart in chartDir, for helmupdater.UpdateHelmDependencies.
+// Helm packages such a dependency into the chart's charts/ directory, which
+// then becomes part of the bundle, and it follows symlinks while doing so.
+// The dependency directory and everything reachable from it through symlinks
+// must therefore be within root.
+func checkLocalDependencies(root, chartDir string) func(localDeps []string) error {
+	return func(localDeps []string) error {
+		for _, dep := range localDeps {
+			if err := checkTreeWithinRoot(root, dep); err != nil {
+				return fmt.Errorf("local dependency of chart %q: %w", chartDir, err)
+			}
+		}
+		return nil
+	}
+}
+
+// checkTreeWithinRoot returns an error unless dir and everything below it,
+// following symlinks, resolves to locations within root.
+func checkTreeWithinRoot(root, dir string) error {
+	if err := CheckWithinRoot(root, dir); err != nil {
+		return err
+	}
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return fmt.Errorf("%q: %w", dir, ErrNotWithinRoot)
+	}
+
+	visited := map[string]bool{}
+	var walk func(dir string) error
+	walk = func(dir string) error {
+		if visited[dir] {
+			return nil
+		}
+		visited[dir] = true
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			path := filepath.Join(dir, entry.Name())
+			if entry.Type()&os.ModeSymlink == 0 {
+				if entry.IsDir() {
+					if err := walk(path); err != nil {
+						return err
+					}
+				}
+				continue
+			}
+			if err := CheckWithinRoot(root, path); err != nil {
+				return err
+			}
+			target, err := filepath.EvalSymlinks(path)
+			if err != nil {
+				return fmt.Errorf("%q: %w", path, ErrNotWithinRoot)
+			}
+			info, err := os.Stat(target)
+			if err != nil {
+				return err
+			}
+			if info.IsDir() {
+				if err := walk(target); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	return walk(resolved)
+}
+
+// errInvalidSource is the error for a local source that is not within the
+// checkout root. It only names the source as written, so that it is the same
+// whatever lies outside the root.
+func errInvalidSource(source string) error {
+	return fmt.Errorf("invalid source %q: %w", source, ErrNotWithinRoot)
+}
+
+// checkLocalSource returns an error if source, resolved against base, is a
+// local path that does not stay within root. Remote sources (git, HTTP, OCI)
+// are not checked. An empty root disables the check.
+func checkLocalSource(root, base, source string) error {
+	if root == "" {
+		return nil
+	}
+	// go-getter reads a checksum file given as "?checksum=file:<source>"
+	// from anywhere, for remote sources too. Like the fetcher that replaces
+	// go-getter in later releases, do not support that variant.
+	if _, query, ok := strings.Cut(source, "?"); ok {
+		values, _ := url.ParseQuery(query)
+		if checksumType, _, _ := strings.Cut(values.Get("checksum"), ":"); checksumType == "file" {
+			return fmt.Errorf(`invalid ?checksum= in %q: the "file:" checksum variant is not supported; provide an inline hash (e.g. sha256:<hex>)`, source)
+		}
+	}
+	if hasOCIURL.MatchString(source) {
+		return nil
+	}
+	absBase, err := filepath.Abs(base)
+	if err != nil {
+		return err
+	}
+	path, local, err := localSourcePath(source, absBase)
+	if err != nil {
+		return fmt.Errorf("retrieving file from %q: %w", source, err)
+	}
+	if !local {
+		return nil
+	}
+	if CheckWithinRoot(root, path) != nil {
+		return errInvalidSource(source)
+	}
+	// go-getter reads an absolute path as written, without cleaning it. The
+	// check above treats "a/link/.." as "a", while the operating system
+	// follows "link" and then goes to the parent of its target, which may be
+	// outside the repository. Check the path as the operating system
+	// resolves it too.
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil || CheckWithinRoot(root, resolved) != nil {
+		return errInvalidSource(source)
+	}
+	return nil
+}
+
+// localSourcePath reports whether go-getter, with the getters GetContent
+// uses, reads source from the local filesystem. If so, it returns the local
+// path, without the subdirectory ("//subdir"), which getContent checks. Like
+// the go-getter client, it detects the source, then picks the getter from
+// the forced getter or the URL scheme.
+func localSourcePath(source, pwd string) (path string, local bool, err error) {
+	src, err := getter.Detect(source, pwd, getter.Detectors)
+	if err != nil {
+		return "", false, err
+	}
+	var force string
+	if m := forcedGetterRegexp.FindStringSubmatch(src); m != nil {
+		force, src = m[1], m[2]
+	}
+	src, _ = getter.SourceDirSubdir(src)
+	u, err := urlhelper.Parse(src)
+	if err != nil {
+		return "", false, err
+	}
+	if force == "" {
+		force = u.Scheme
+	}
+	if force != "file" {
+		return "", false, nil
+	}
+	path = u.Path
+	if u.RawPath != "" {
+		path = u.RawPath
+	}
+	return path, true, nil
 }
 
 func newHttpGetter(auth Auth) *getter.HttpGetter {
