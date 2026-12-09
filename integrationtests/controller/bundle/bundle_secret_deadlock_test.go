@@ -8,6 +8,7 @@ import (
 
 	"github.com/rancher/fleet/integrationtests/utils"
 	"github.com/rancher/fleet/internal/helmvalues"
+	"github.com/rancher/fleet/internal/names"
 	fleet "github.com/rancher/fleet/pkg/apis/fleet.cattle.io/v1alpha1"
 
 	corev1 "k8s.io/api/core/v1"
@@ -34,17 +35,14 @@ var _ = Describe("BD secret / ValuesHash inconsistency deadlock", func() {
 		}
 
 		bundleNS = "bdl-bns-" + testID
-		clusterNS = "bdl-cns-" + testID
+		clusterNS = names.ClusterNamespace(bundleNS, "test-cluster-"+testID)
 
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{
 			ObjectMeta: metav1.ObjectMeta{Name: bundleNS},
 		})).ToNot(HaveOccurred())
-		Expect(k8sClient.Create(ctx, &corev1.Namespace{
-			ObjectMeta: metav1.ObjectMeta{Name: clusterNS},
-		})).ToNot(HaveOccurred())
-
+		// utils.CreateCluster creates clusterNS.
 		cluster, err = utils.CreateCluster(ctx, k8sClient, "test-cluster-"+testID, bundleNS,
-			map[string]string{"bdl-env": testID}, clusterNS)
+			map[string]string{"bdl-env": testID})
 		Expect(err).ToNot(HaveOccurred())
 	})
 
