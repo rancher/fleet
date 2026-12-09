@@ -94,6 +94,10 @@ type Options struct {
 	JobNameEnvVar                string
 	BundleCreationMaxConcurrency int
 	ImagescanEnabled             bool
+	// CheckoutRoot, if set, is the directory that bundle directories and
+	// options files must resolve into, after following symlinks. The git job
+	// sets it to the repository checkout.
+	CheckoutRoot string
 }
 
 type bundleWithOpts struct {
@@ -116,6 +120,12 @@ func globDirs(baseDir string) (result []string, err error) {
 		}
 	}
 	return
+}
+
+// isGlobPattern reports whether path contains characters that filepath.Glob
+// treats as special.
+func isGlobPattern(path string) bool {
+	return strings.ContainsAny(path, `*?[\`)
 }
 
 func getEffectiveMaxConcurrency(configured int) int {
@@ -144,12 +154,38 @@ func CreateBundles(pctx context.Context, client client.Client, r record.EventRec
 	eg, ctx := errgroup.WithContext(pctx)
 	eg.SetLimit(maxConcurrency + 1) // extra goroutine for WalkDir loop
 	eg.Go(func() error {
-		for _, baseDir := range baseDirs {
-			matches, err := globDirs(baseDir)
+		for _, pattern := range baseDirs {
+			matches, err := globDirs(pattern)
 			if err != nil {
-				return fmt.Errorf("invalid path glob %s: %w", baseDir, err)
+				return fmt.Errorf("invalid path glob %s: %w", pattern, err)
 			}
 			for _, baseDir := range matches {
+				// Helm credentials are matched against the path as
+				// written, which cleaning below must not change.
+				authBaseDir := baseDir
+				if opts.CheckoutRoot != "" {
+					if err := bundlereader.CheckWithinRoot(opts.CheckoutRoot, baseDir); err != nil {
+						if isGlobPattern(pattern) {
+							// A pattern may match a symlink pointing outside
+							// the repository; reading it would read content
+							// from outside the checkout. Skip that match
+							// instead of failing the whole pattern; a literal
+							// path was named explicitly and fails below.
+							//
+							// Log only the pattern: the match may name
+							// something outside the repository.
+							logrus.Infof("Skipping a path matched outside of the repository, pattern: %q", pattern)
+							continue
+						}
+						return err
+					}
+					// The check above treats "a/link/.." as "a". The
+					// operating system would instead follow "link" and
+					// then go to the parent of its target, which may be
+					// outside the repository. Read the cleaned path so
+					// that what is read is what was checked.
+					baseDir = filepath.Clean(baseDir)
+				}
 				if err := filepath.WalkDir(baseDir, func(path string, entry fs.DirEntry, err error) error {
 					if err != nil {
 						return fmt.Errorf("failed walking path %q: %w", path, err)
@@ -167,8 +203,12 @@ func CreateBundles(pctx context.Context, client client.Client, r record.EventRec
 
 					// needed as opts are mutated in this loop
 					opts := opts
+					authPath := path
+					if path == baseDir {
+						authPath = authBaseDir
+					}
 					eg.Go(func() error {
-						if err := setAuthByPath(&opts, path); err != nil {
+						if err := setAuthByPath(&opts, authPath); err != nil {
 							return err
 						}
 
@@ -266,8 +306,27 @@ func CreateBundlesDriven(pctx context.Context, client client.Client, r record.Ev
 				if err != nil {
 					return err
 				}
+				// Helm credentials are matched against the path as
+				// written, which cleaning below must not change.
+				authPath := baseDir
+				if opts.CheckoutRoot != "" {
+					if err := bundlereader.CheckWithinRoot(opts.CheckoutRoot, baseDir); err != nil {
+						return err
+					}
+					if opts.BundleFile != "" {
+						if err := bundlereader.CheckWithinRoot(opts.CheckoutRoot, filepath.Join(baseDir, opts.BundleFile)); err != nil {
+							return err
+						}
+					}
+					// The check above treats "a/link/.." as "a". The
+					// operating system would instead follow "link" and
+					// then go to the parent of its target, which may be
+					// outside the repository. Read the cleaned path so
+					// that what is read is what was checked.
+					baseDir = filepath.Clean(baseDir)
+				}
 
-				if err := setAuthByPath(&opts, baseDir); err != nil {
+				if err := setAuthByPath(&opts, authPath); err != nil {
 					return err
 				}
 
@@ -448,6 +507,7 @@ func newBundle(ctx context.Context, name, baseDir string, opts Options) (*fleet.
 			},
 			ImagescanEnabled: opts.ImagescanEnabled,
 			RootDir:          rootDir,
+			CheckoutRoot:     opts.CheckoutRoot,
 		})
 		if err != nil {
 			return nil, nil, err

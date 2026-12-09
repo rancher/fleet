@@ -167,7 +167,13 @@ func readFleetIgnore(path string) ([]string, error) {
 func loadDirectory(ctx context.Context, opts loadOpts, dir directory) ([]fleet.BundleResource, error) {
 	var resources []fleet.BundleResource
 
-	files, err := GetContent(ctx, dir.base, dir.source, dir.version, dir.auth, opts.disableDepsUpdate, opts.ignoreApplyConfigs)
+	// Local sources, such as a helm.chart path in fleet.yaml, must not read
+	// files outside the repository checkout.
+	if err := checkLocalSource(opts.checkoutRoot, dir.base, dir.source); err != nil {
+		return nil, err
+	}
+
+	files, err := getContent(ctx, dir.base, dir.source, dir.version, dir.auth, opts.disableDepsUpdate, opts.ignoreApplyConfigs, opts.checkoutRoot)
 	if err != nil {
 		return nil, maybeAddHelmRepoURLRegexHint(err, dir)
 	}
@@ -208,6 +214,14 @@ func maybeAddHelmRepoURLRegexHint(err error, dir directory) error {
 
 // GetContent uses fetchToDir (and Helm for OCI) to read the files from directories and servers.
 func GetContent(ctx context.Context, base, source, version string, auth Auth, disableDepsUpdate bool, ignoreApplyConfigs []string) (map[string][]byte, error) {
+	return getContent(ctx, base, source, version, auth, disableDepsUpdate, ignoreApplyConfigs, "")
+}
+
+// getContent is GetContent with an optional checkoutRoot. If set, the local
+// ("file://") dependencies Helm packages into a chart must stay within the
+// checkout for content read in place from it, or within the fetched content
+// otherwise, see checkLocalDependencies.
+func getContent(ctx context.Context, base, source, version string, auth Auth, disableDepsUpdate bool, ignoreApplyConfigs []string, checkoutRoot string) (map[string][]byte, error) {
 	temp, err := os.MkdirTemp("", "fleet")
 	if err != nil {
 		return nil, err
@@ -238,8 +252,13 @@ func GetContent(ctx context.Context, base, source, version string, auth Auth, di
 	files := map[string][]byte{}
 
 	// dereference link if possible
+	// A local directory is linked rather than copied, and read in place.
+	// Anything else, such as a download, an extracted archive or a copied
+	// subdirectory, is a copy in temp.
+	depRoot := temp
 	if dest, err := os.Readlink(temp); err == nil {
 		temp = dest
+		depRoot = checkoutRoot
 	}
 
 	ignoredPaths := ignoreTree{path: temp}
@@ -268,7 +287,16 @@ func GetContent(ctx context.Context, base, source, version string, auth Auth, di
 			// If the folder is a helm chart and dependency updates are not disabled,
 			// try to update possible dependencies.
 			if !disableDepsUpdate && helmupdater.ChartYAMLExists(path) {
-				if err = helmupdater.UpdateHelmDependencies(path); err != nil {
+				var checkLocalDeps func([]string) error
+				if checkoutRoot != "" {
+					// Helm loads the chart following symlinks, before the
+					// walk below checks its files. Check them first.
+					if err := checkTreeWithinRoot(depRoot, path); err != nil {
+						return fmt.Errorf("chart %q: %w", name, err)
+					}
+					checkLocalDeps = checkLocalDependencies(depRoot, path)
+				}
+				if err = helmupdater.UpdateHelmDependencies(path, checkLocalDeps); err != nil {
 					return fmt.Errorf("updating helm dependencies: %w", err)
 				}
 			}
@@ -428,6 +456,149 @@ func safeJoinSubDir(base, sub string) (string, error) {
 func pathWithinDir(base, path string) bool {
 	rel, err := filepath.Rel(base, path)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+}
+
+// ErrNotWithinRoot is returned by CheckWithinRoot for any path that does not
+// resolve to an existing location inside the root directory.
+var ErrNotWithinRoot = errors.New("path does not resolve to an existing location inside the repository directory")
+
+// CheckWithinRoot returns an error unless p is root or lies below it, both
+// before and after resolving symlinks. Relative paths are resolved against
+// the working directory. The lexical check runs first so that paths outside
+// root are rejected without touching them. A path that escapes root and a
+// path that cannot be resolved get the same error, so that the result never
+// reveals whether something outside root exists.
+func CheckWithinRoot(root, p string) error {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return fmt.Errorf("resolving root %q: %w", root, err)
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return fmt.Errorf("resolving root %q: %w", root, err)
+	}
+	notWithinRoot := fmt.Errorf("%q: %w", p, ErrNotWithinRoot)
+	absPath, err := filepath.Abs(p)
+	if err != nil || !pathWithinDir(absRoot, absPath) {
+		return notWithinRoot
+	}
+	resolvedPath, err := filepath.EvalSymlinks(absPath)
+	if err != nil || !pathWithinDir(resolvedRoot, resolvedPath) {
+		return notWithinRoot
+	}
+	return nil
+}
+
+// checkLocalDependencies returns a check for the local ("file://")
+// dependencies of the chart in chartDir, for helmupdater.UpdateHelmDependencies.
+// Helm packages such a dependency into the chart's charts/ directory, which
+// then becomes part of the bundle, and it follows symlinks while doing so.
+// The dependency directory and everything reachable from it through symlinks
+// must therefore be within root.
+func checkLocalDependencies(root, chartDir string) func(localDeps []string) error {
+	return func(localDeps []string) error {
+		for _, dep := range localDeps {
+			if err := checkTreeWithinRoot(root, dep); err != nil {
+				return fmt.Errorf("local dependency of chart %q: %w", chartDir, err)
+			}
+		}
+		return nil
+	}
+}
+
+// checkTreeWithinRoot returns an error unless dir and everything below it,
+// following symlinks, resolves to locations within root.
+func checkTreeWithinRoot(root, dir string) error {
+	if err := CheckWithinRoot(root, dir); err != nil {
+		return err
+	}
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return fmt.Errorf("%q: %w", dir, ErrNotWithinRoot)
+	}
+
+	visited := map[string]bool{}
+	var walk func(dir string) error
+	walk = func(dir string) error {
+		if visited[dir] {
+			return nil
+		}
+		visited[dir] = true
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			path := filepath.Join(dir, entry.Name())
+			if entry.Type()&os.ModeSymlink == 0 {
+				if entry.IsDir() {
+					if err := walk(path); err != nil {
+						return err
+					}
+				}
+				continue
+			}
+			if err := CheckWithinRoot(root, path); err != nil {
+				return err
+			}
+			target, err := filepath.EvalSymlinks(path)
+			if err != nil {
+				return fmt.Errorf("%q: %w", path, ErrNotWithinRoot)
+			}
+			info, err := os.Stat(target)
+			if err != nil {
+				return err
+			}
+			if info.IsDir() {
+				if err := walk(target); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	return walk(resolved)
+}
+
+// errInvalidSource is the error for a local source that is not within the
+// checkout root. It only names the source as written, redacted, so that it is
+// the same whatever lies outside the root.
+func errInvalidSource(source string) error {
+	return fmt.Errorf("invalid source %q: %w", redactURL(source), ErrNotWithinRoot)
+}
+
+// checkLocalSource returns an error if source, resolved against base, is a
+// local path that does not stay within root. Remote sources (git, HTTP, OCI)
+// are not checked. An empty root disables the check.
+func checkLocalSource(root, base, source string) error {
+	if root == "" || strings.HasPrefix(source, ociURLPrefix) {
+		return nil
+	}
+	absBase, err := filepath.Abs(base)
+	if err != nil {
+		return err
+	}
+	si, err := parseSource(source, absBase)
+	if err != nil {
+		return fmt.Errorf("retrieving file from %q: %w", redactURL(source), err)
+	}
+	if si.scheme != "local" {
+		return nil
+	}
+	if CheckWithinRoot(root, si.rawURL) != nil {
+		return errInvalidSource(source)
+	}
+	// A subdirectory of a local directory is read in place. One of a local
+	// archive is taken from the extracted content, and safeJoinSubDir keeps
+	// it there.
+	if si.subDir != "" {
+		if info, err := os.Stat(si.rawURL); err == nil && info.IsDir() {
+			if CheckWithinRoot(root, filepath.Join(si.rawURL, si.subDir)) != nil {
+				return errInvalidSource(source)
+			}
+		}
+	}
+	return nil
 }
 
 // fetchToDir resolves source (relative to pwd), downloads or copies it, and

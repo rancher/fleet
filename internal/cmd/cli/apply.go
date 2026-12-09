@@ -72,6 +72,7 @@ type Apply struct {
 	DrivenScanSeparator          string            `usage:"Separator to use for bundle folder and options file" name:"driven-scan-sep" default:":"`
 	BundleCreationMaxConcurrency int               `usage:"Maximum number of concurrent bundle creation routines" name:"bundle-creation-max-concurrency" default:"4" env:"FLEET_BUNDLE_CREATION_MAX_CONCURRENCY"`
 	ImagescanEnabled             bool              `usage:"Enable imagescan. If disabled, found imagescans will lead to errors" name:"imagescan-enabled"`
+	CheckoutRoot                 string            `usage:"Reject bundle directories and options files resolving outside this directory" name:"checkout-root"`
 }
 
 func (r *Apply) PersistentPre(_ *cobra.Command, _ []string) error {
@@ -135,6 +136,7 @@ func (a *Apply) run(cmd *cobra.Command, args []string) error {
 		OCIRegistrySecret:            a.OCIRegistrySecret,
 		BundleCreationMaxConcurrency: a.BundleCreationMaxConcurrency,
 		ImagescanEnabled:             a.ImagescanEnabled,
+		CheckoutRoot:                 a.CheckoutRoot,
 	}
 
 	if err := a.addAuthToOpts(&opts, os.ReadFile, a.HelmBasicHTTP, a.HelmInsecureSkipTLS); err != nil {
