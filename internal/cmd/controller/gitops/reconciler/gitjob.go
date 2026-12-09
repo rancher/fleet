@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -42,6 +43,9 @@ const (
 	emptyDirVolumeName        = "git-cloner-empty-dir"
 
 	fleetHomeDir = "/fleet-home"
+	// checkoutDir is where the git cloner checks out the repository, and the
+	// working directory of fleet apply in the git job.
+	checkoutDir = "/workspace/source"
 
 	bundleOptionsSeparatorChars = ":,|?<>"
 )
@@ -269,7 +273,7 @@ func (r *GitJobReconciler) newGitJob(ctx context.Context, obj *v1alpha1.GitRepo)
 
 	for i := range job.Spec.Template.Spec.Containers {
 		job.Spec.Template.Spec.Containers[i].VolumeMounts = append(job.Spec.Template.Spec.Containers[i].VolumeMounts, corev1.VolumeMount{
-			MountPath: "/workspace/source",
+			MountPath: checkoutDir,
 			Name:      gitClonerVolumeName,
 		})
 
@@ -294,6 +298,10 @@ func (r *GitJobReconciler) newGitJob(ctx context.Context, obj *v1alpha1.GitRepo)
 
 func (r *GitJobReconciler) newJobSpec(ctx context.Context, gitrepo *v1alpha1.GitRepo) (*batchv1.JobSpec, error) {
 	var CACertsFilePathOverride string
+
+	if err := validateRepoPaths(gitrepo); err != nil {
+		return nil, err
+	}
 
 	paths := gitrepo.Spec.Paths
 	if len(paths) == 0 {
@@ -435,7 +443,7 @@ func (r *GitJobReconciler) newJobSpec(ctx context.Context, gitrepo *v1alpha1.Git
 						Image:        r.Image,
 						Command:      []string{"log.sh"},
 						Args:         append(args, paths...),
-						WorkingDir:   "/workspace/source",
+						WorkingDir:   checkoutDir,
 						VolumeMounts: volumeMounts,
 						Env:          envs,
 						SecurityContext: &corev1.SecurityContext{
@@ -622,6 +630,7 @@ func argsAndEnvs(
 
 	args = append(args,
 		"--targets-file=/run/config/targets.yaml",
+		"--checkout-root="+checkoutDir,
 		"--label="+bundleLabels.String(),
 		"--namespace", gitrepo.Namespace,
 		"--service-account", gitrepo.Spec.ServiceAccount,
@@ -951,6 +960,45 @@ func separatorInBundleDefinitions(gitrepo v1alpha1.GitRepo, sep rune) bool {
 	}
 
 	return false
+}
+
+// validateRepoPaths rejects paths and bundle definitions that would make
+// fleet apply read files outside the git checkout, such as secrets mounted
+// into the job pod or its service account token. This is a lexical check
+// that gives fast feedback in the GitRepo status. fleet apply checks again
+// after resolving symlinks, which also covers symlinks committed to the repo.
+//
+// A leading slash is not checked here. For paths, fleet apply treats it as
+// the repository root. An absolute bundle base is read as is, which works for
+// bases inside the checkout (/workspace/source/...); fleet apply rejects the
+// ones outside it.
+func validateRepoPaths(gitrepo *v1alpha1.GitRepo) error {
+	if len(gitrepo.Spec.Bundles) == 0 {
+		// Paths are ignored when bundles are set.
+		for _, p := range gitrepo.Spec.Paths {
+			if escapesRepo(strings.TrimLeft(p, "/")) {
+				return fmt.Errorf("invalid path %q: must be within the git repository", p)
+			}
+		}
+	}
+	for _, b := range gitrepo.Spec.Bundles {
+		base := strings.TrimLeft(b.Base, "/")
+		if escapesRepo(base) {
+			return fmt.Errorf("invalid bundle base %q: must be within the git repository", b.Base)
+		}
+		// Options is relative to base.
+		if b.Options != "" && escapesRepo(filepath.Join(base, b.Options)) {
+			return fmt.Errorf("invalid bundle options %q: must be within the git repository", b.Options)
+		}
+	}
+	return nil
+}
+
+// escapesRepo reports whether the relative path p leaves the directory it is
+// relative to.
+func escapesRepo(p string) bool {
+	c := filepath.Clean(p)
+	return c == ".." || strings.HasPrefix(c, ".."+string(filepath.Separator))
 }
 
 func jobName(obj *v1alpha1.GitRepo) string {

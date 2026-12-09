@@ -3,8 +3,10 @@ package helmupdater
 import (
 	"os"
 	"path/filepath"
+	"strings"
 
 	"helm.sh/helm/v3/pkg/action"
+	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/cli"
 	"helm.sh/helm/v3/pkg/downloader"
@@ -26,8 +28,38 @@ func ChartYAMLExists(path string) bool {
 	return true
 }
 
-// UpdateHelmDependencies checks if the helm chart located at the given directory has unmet dependencies and, if so, updates them
-func UpdateHelmDependencies(path string) error {
+// localDependencyPaths returns the directories of the chart's dependencies
+// whose repository is a local "file://" path, resolved the way Helm resolves
+// them when it updates dependencies: relative to the chart directory at path,
+// unless the path is absolute.
+func localDependencyPaths(ch *chart.Chart, path string) ([]string, error) {
+	var paths []string
+	for _, dep := range ch.Metadata.Dependencies {
+		if !strings.HasPrefix(dep.Repository, "file://") {
+			continue
+		}
+		p := strings.TrimPrefix(dep.Repository, "file://")
+		if strings.HasPrefix(p, "/") {
+			var err error
+			if p, err = filepath.Abs(p); err != nil {
+				return nil, err
+			}
+		} else {
+			p = filepath.Join(path, p)
+		}
+		paths = append(paths, p)
+	}
+	return paths, nil
+}
+
+// UpdateHelmDependencies checks if the helm chart located at the given
+// directory has unmet dependencies and, if so, updates them.
+//
+// If checkLocalDeps is not nil, it is called before an update with the
+// directories of the chart's local ("file://") dependencies, which Helm
+// packages into the chart's charts/ directory. An error from it stops the
+// update.
+func UpdateHelmDependencies(path string, checkLocalDeps func(localDeps []string) error) error {
 	// load the chart to check if there are unmet dependencies first
 	chartRequested, err := loader.Load(path)
 	if err != nil {
@@ -36,6 +68,15 @@ func UpdateHelmDependencies(path string) error {
 
 	if req := chartRequested.Metadata.Dependencies; req != nil {
 		if err := action.CheckDependencies(chartRequested, req); err != nil {
+			if checkLocalDeps != nil {
+				localDeps, err := localDependencyPaths(chartRequested, path)
+				if err != nil {
+					return err
+				}
+				if err := checkLocalDeps(localDeps); err != nil {
+					return err
+				}
+			}
 			settings := cli.New()
 			registryClient, err := registry.NewClient(
 				registry.ClientOptDebug(settings.Debug),

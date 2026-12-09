@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -2886,5 +2887,115 @@ func getFleetControllerDeployment(tolerations []corev1.Toleration) *appsv1.Deplo
 				},
 			},
 		},
+	}
+}
+
+func TestValidateRepoPaths(t *testing.T) {
+	bundle := func(base, options string) []fleetv1.BundlePath {
+		return []fleetv1.BundlePath{{Base: base, Options: options}}
+	}
+	tests := []struct {
+		name    string
+		spec    fleetv1.GitRepoSpec
+		wantErr bool
+	}{
+		{name: "defaults", spec: fleetv1.GitRepoSpec{}},
+		{name: "repository root", spec: fleetv1.GitRepoSpec{Paths: []string{"/"}}},
+		{name: "glob", spec: fleetv1.GitRepoSpec{Paths: []string{"charts/*"}}},
+		{name: "leading slash", spec: fleetv1.GitRepoSpec{Paths: []string{"/charts/app"}}},
+		{name: "inner dotdot", spec: fleetv1.GitRepoSpec{Paths: []string{"a/../b"}}},
+		{name: "path escapes", spec: fleetv1.GitRepoSpec{Paths: []string{"../../run/secrets"}}, wantErr: true},
+		{name: "leading slash then escape", spec: fleetv1.GitRepoSpec{Paths: []string{"/../etc"}}, wantErr: true},
+		{name: "glob escapes", spec: fleetv1.GitRepoSpec{Paths: []string{"charts/*/../../.."}}, wantErr: true},
+		{name: "one bad path among good ones", spec: fleetv1.GitRepoSpec{Paths: []string{"a", "../b"}}, wantErr: true},
+		{name: "paths are ignored when bundles are set", spec: fleetv1.GitRepoSpec{Paths: []string{"../old"}, Bundles: bundle("simple", "")}},
+		{name: "bundle base and options", spec: fleetv1.GitRepoSpec{Bundles: bundle("simple", "dev.yaml")}},
+		{name: "options up but inside", spec: fleetv1.GitRepoSpec{Bundles: bundle("a/b", "../fleet.yaml")}},
+		{name: "base escapes", spec: fleetv1.GitRepoSpec{Bundles: bundle("../../etc/fleet/helm", "")}, wantErr: true},
+		{name: "options escape", spec: fleetv1.GitRepoSpec{Bundles: bundle("simple", "../../../etc/fleet/helm/apikey")}, wantErr: true},
+		// Absolute bases are read as is. Those inside the checkout keep
+		// working; fleet apply rejects the ones outside it.
+		{name: "absolute base inside the checkout", spec: fleetv1.GitRepoSpec{Bundles: bundle(checkoutDir+"/charts/a", "fleet.yaml")}},
+		{name: "absolute base left to fleet apply", spec: fleetv1.GitRepoSpec{Bundles: bundle("/run/secrets/kubernetes.io/serviceaccount", "")}},
+		{name: "absolute base climbing above the root", spec: fleetv1.GitRepoSpec{Bundles: bundle("/../etc", "")}, wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateRepoPaths(&fleetv1.GitRepo{Spec: tc.spec})
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("got error %v, want error: %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// TestNewGitJob_CheckoutRoot checks that the job runs fleet apply from the
+// checkout and passes it as --checkout-root, which enables the checks that
+// follow symlinks, and that no job is built for a GitRepo with invalid paths.
+func TestNewGitJob_CheckoutRoot(t *testing.T) {
+	scheme := runtime.NewScheme()
+	utilruntime.Must(batchv1.AddToScheme(scheme))
+	utilruntime.Must(fleetv1.AddToScheme(scheme))
+	r := GitJobReconciler{
+		Client: getFakeClient(nil, &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: "known-hosts", Namespace: config.DefaultNamespace},
+			Data:       map[string]string{"known_hosts": ""},
+		}),
+		Scheme:          scheme,
+		Image:           "test",
+		Clock:           RealClock{},
+		SystemNamespace: config.DefaultNamespace,
+		KnownHosts:      ssh.KnownHosts{},
+	}
+	newGitRepo := func(spec fleetv1.GitRepoSpec) *fleetv1.GitRepo {
+		spec.Repo = "https://github.com/rancher/fleet-examples"
+		return &fleetv1.GitRepo{
+			ObjectMeta: metav1.ObjectMeta{Name: "gitrepo", Namespace: "default"},
+			Spec:       spec,
+			Status:     fleetv1.GitRepoStatus{Commit: "commit"},
+		}
+	}
+
+	for name, spec := range map[string]fleetv1.GitRepoSpec{
+		"paths":   {Paths: []string{"simple"}},
+		"bundles": {Bundles: []fleetv1.BundlePath{{Base: "simple"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			job, err := r.newGitJob(t.Context(), newGitRepo(spec))
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			var applyContainer *corev1.Container
+			for i, c := range job.Spec.Template.Spec.Containers {
+				if slices.Equal(c.Command, []string{"log.sh"}) && len(c.Args) > 1 && c.Args[0] == "fleet" && c.Args[1] == "apply" {
+					applyContainer = &job.Spec.Template.Spec.Containers[i]
+				}
+			}
+			if applyContainer == nil {
+				t.Fatalf("no fleet apply container in %#v", job.Spec.Template.Spec.Containers)
+			}
+			if applyContainer.WorkingDir != "/workspace/source" {
+				t.Errorf("expected working dir /workspace/source, got %q", applyContainer.WorkingDir)
+			}
+			if !slices.Contains(applyContainer.Args, "--checkout-root=/workspace/source") {
+				t.Errorf("expected --checkout-root=/workspace/source in args %v", applyContainer.Args)
+			}
+		})
+	}
+
+	for name, spec := range map[string]fleetv1.GitRepoSpec{
+		"path escapes":    {Paths: []string{"../../run/secrets/kubernetes.io/serviceaccount"}},
+		"base escapes":    {Bundles: []fleetv1.BundlePath{{Base: "../../etc/fleet/helm"}}},
+		"options escapes": {Bundles: []fleetv1.BundlePath{{Base: "simple", Options: "../../../etc/fleet/helm/apikey"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			job, err := r.newGitJob(t.Context(), newGitRepo(spec))
+			if err == nil || !strings.Contains(err.Error(), "must be within the git repository") {
+				t.Fatalf("expected a validation error, got %v", err)
+			}
+			if job != nil {
+				t.Fatalf("expected no job, got %v", job)
+			}
+		})
 	}
 }
