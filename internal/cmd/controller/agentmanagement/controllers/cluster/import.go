@@ -37,6 +37,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	"k8s.io/utils/ptr"
 )
 
@@ -533,6 +534,10 @@ func (i *importHandler) restConfigFromKubeConfig(data []byte, agentTLSMode strin
 		return nil, err
 	}
 
+	if err := validateKubeConfig(raw); err != nil {
+		return nil, fmt.Errorf("input kubeconfig failed validation: %w", err)
+	}
+
 	if agentTLSMode == config.AgentTLSModeSystemStore && raw.Contexts[raw.CurrentContext] != nil {
 		cluster := raw.Contexts[raw.CurrentContext].Cluster
 		if raw.Clusters[cluster] != nil {
@@ -542,7 +547,13 @@ func (i *importHandler) restConfigFromKubeConfig(data []byte, agentTLSMode strin
 		}
 	}
 
-	return clientcmd.NewDefaultClientConfig(raw, &clientcmd.ConfigOverrides{}).ClientConfig()
+	res, err := clientcmd.NewDefaultClientConfig(raw, &clientcmd.ConfigOverrides{}).ClientConfig()
+
+	if err != nil {
+		return nil, err
+	}
+
+	return res, nil
 }
 
 func (i *importHandler) checkForConfigChange(cfg *config.Config, cluster *fleet.Cluster, secret *corev1.Secret) error {
@@ -700,4 +711,42 @@ func hasGarbageCollectionIntervalChanged(config *config.Config, cluster *fleet.C
 	return (config.GarbageCollectionInterval.Duration != 0 && cluster.Status.GarbageCollectionInterval == nil) ||
 		(cluster.Status.GarbageCollectionInterval != nil &&
 			config.GarbageCollectionInterval.Duration != cluster.Status.GarbageCollectionInterval.Duration)
+}
+
+// validateKubeConfig checks if the input config contains fields which could be used to inject or extract data from
+// existing clusters. If so, it returns an error.
+func validateKubeConfig(kc clientcmdapi.Config) error {
+	for _, ai := range kc.AuthInfos {
+		if ai.TokenFile != "" {
+			return errors.New("non-empty user tokenFile")
+		}
+
+		if ai.Exec != nil {
+			return errors.New("non-nil user exec")
+		}
+
+		if ai.AuthProvider != nil {
+			return errors.New("non-nil user auth-provider")
+		}
+
+		if ai.ClientCertificate != "" {
+			return errors.New("non-empty user client-certificate")
+		}
+
+		if ai.ClientKey != "" {
+			return errors.New("non-empty user client-key")
+		}
+	}
+
+	for _, c := range kc.Clusters {
+		if c.CertificateAuthority != "" {
+			return errors.New("non-empty cluster certificate-authority")
+		}
+
+		if c.ProxyURL != "" {
+			return errors.New("non-empty cluster proxy-url")
+		}
+	}
+
+	return nil
 }
