@@ -2,12 +2,15 @@ package utils
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strings"
 
+	"github.com/rancher/fleet/internal/names"
 	"github.com/rancher/fleet/pkg/apis/fleet.cattle.io/v1alpha1"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
@@ -40,7 +43,11 @@ func CreateBundle(ctx context.Context, k8sClient client.Client, name, namespace 
 	return &bundle, k8sClient.Create(ctx, &bundle)
 }
 
-func CreateCluster(ctx context.Context, k8sClient client.Client, name, controllerNs string, labels map[string]string, clusterNs string) (*v1alpha1.Cluster, error) {
+// CreateCluster creates a Cluster and its cluster namespace, the way
+// agentmanagement does during registration. The cluster namespace name is
+// computed from the Cluster's namespace and name, see names.ClusterNamespace,
+// and returned in the Cluster's status.
+func CreateCluster(ctx context.Context, k8sClient client.Client, name, controllerNs string, labels map[string]string) (*v1alpha1.Cluster, error) {
 	cluster := &v1alpha1.Cluster{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
@@ -53,13 +60,30 @@ func CreateCluster(ctx context.Context, k8sClient client.Client, name, controlle
 		return nil, err
 	}
 
-	ns := types.NamespacedName{
+	clusterNs := names.ClusterNamespace(controllerNs, name)
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: clusterNs}}
+	if err := k8sClient.Create(ctx, ns); apierrors.IsAlreadyExists(err) {
+		// envtest never finishes deleting a namespace, so a namespace left
+		// over from an earlier test stays Terminating and BundleDeployments
+		// can't be created in it. Fail here instead of later in the test.
+		existing := &corev1.Namespace{}
+		if err := k8sClient.Get(ctx, types.NamespacedName{Name: clusterNs}, existing); err != nil {
+			return nil, err
+		}
+		if !existing.DeletionTimestamp.IsZero() {
+			return nil, fmt.Errorf("cluster namespace %s is being deleted, use a unique cluster or workspace name", clusterNs)
+		}
+	} else if err != nil {
+		return nil, err
+	}
+
+	key := types.NamespacedName{
 		Namespace: controllerNs,
 		Name:      name,
 	}
 	err = retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		c := &v1alpha1.Cluster{}
-		err := k8sClient.Get(ctx, ns, c)
+		err := k8sClient.Get(ctx, key, c)
 		if err != nil {
 			return err
 		}
@@ -87,6 +111,7 @@ func CreateCluster(ctx context.Context, k8sClient client.Client, name, controlle
 		})
 	}
 
+	cluster.Status.Namespace = clusterNs
 	return cluster, err
 }
 
