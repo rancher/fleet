@@ -25,7 +25,7 @@ const ociURLPrefix = "oci://"
 
 // readResources reads and downloads all resources from the bundle. Resources
 // can be downloaded and are spread across multiple directories.
-func readResources(ctx context.Context, spec *fleet.BundleSpec, compress bool, base, root string, auth Auth, helmRepoURLRegex, bundleFile string) ([]fleet.BundleResource, error) {
+func readResources(ctx context.Context, spec *fleet.BundleSpec, compress bool, base, root, checkoutRoot string, auth Auth, helmRepoURLRegex, bundleFile string) ([]fleet.BundleResource, error) {
 	directories, err := addDirectory(base, ".", ".")
 	if err != nil {
 		return nil, err
@@ -52,6 +52,10 @@ func readResources(ctx context.Context, spec *fleet.BundleSpec, compress bool, b
 		}
 	}
 
+	if err := checkLocalCharts(checkoutRoot, base, chartDirs); err != nil {
+		return nil, err
+	}
+
 	directories, err = addRemoteCharts(directories, base, chartDirs, auth, helmRepoURLRegex)
 	if err != nil {
 		return nil, fmt.Errorf("failed to add directory for chart: %w", err)
@@ -67,6 +71,7 @@ func readResources(ctx context.Context, spec *fleet.BundleSpec, compress bool, b
 		compress:           compress,
 		disableDepsUpdate:  disableDepsUpdate,
 		ignoreApplyConfigs: ignoreApplyConfigs(bundleFile, spec.Helm, spec.Targets...),
+		checkoutRoot:       checkoutRoot,
 	}
 	resources, err := loadDirectories(ctx, loadOpts, directories...)
 	if err != nil {
@@ -90,6 +95,8 @@ type loadOpts struct {
 	compress           bool
 	disableDepsUpdate  bool
 	ignoreApplyConfigs []string
+	// checkoutRoot, if set, is the directory that local sources must stay in.
+	checkoutRoot string
 }
 
 // ignoreApplyConfigs returns a list of config files that should not be added to the
@@ -250,6 +257,34 @@ func mergeGenericMap(first, second *fleet.GenericMap) *fleet.GenericMap {
 	result := &fleet.GenericMap{Data: make(map[string]interface{})}
 	result.Data = data.MergeMaps(first.Data, second.Data)
 	return result
+}
+
+// checkLocalCharts returns an error if a chart without a repository is a local
+// path outside root. addRemoteCharts treats such a chart as part of the
+// bundle if base/chart exists, and fetches it as a source otherwise. Both
+// readings are checked, and they fail with the same error, so that the result
+// does not reveal whether something exists outside root. An empty root
+// disables the check.
+func checkLocalCharts(root, base string, charts []*fleet.HelmOptions) error {
+	if root == "" {
+		return nil
+	}
+	for _, chart := range charts {
+		if chart.Repo != "" || chart.Chart == "" {
+			continue
+		}
+		inBundle := filepath.Join(base, chart.Chart)
+		if _, err := os.Stat(inBundle); err == nil {
+			if CheckWithinRoot(root, inBundle) != nil {
+				return errInvalidSource(chart.Chart)
+			}
+			continue
+		}
+		if err := checkLocalSource(root, base, chart.Chart); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // addRemoteCharts gets the chart url from a helm repo server and returns a `directory` struct.
