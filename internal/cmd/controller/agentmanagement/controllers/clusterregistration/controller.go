@@ -50,6 +50,7 @@ type handler struct {
 	clusterRegistration         fleetcontrollers.ClusterRegistrationController
 	clusterCache                fleetcontrollers.ClusterCache
 	clusters                    fleetcontrollers.ClusterClient
+	namespaceCache              corecontrollers.NamespaceCache
 	serviceAccountCache         corecontrollers.ServiceAccountCache
 	secretsCache                corecontrollers.SecretCache
 	secrets                     corecontrollers.SecretController
@@ -61,6 +62,7 @@ func Register(ctx context.Context,
 	apply apply.Apply,
 	systemNamespace string,
 	systemRegistrationNamespace string,
+	namespace corecontrollers.NamespaceController,
 	serviceAccount corecontrollers.ServiceAccountController,
 	secret corecontrollers.SecretController,
 	role rbaccontrollers.RoleController,
@@ -75,6 +77,7 @@ func Register(ctx context.Context,
 		clusterRegistration:         clusterRegistration,
 		clusterCache:                clusters.Cache(),
 		clusters:                    clusters,
+		namespaceCache:              namespace.Cache(),
 		serviceAccountCache:         serviceAccount.Cache(),
 		secrets:                     secret,
 		secretsCache:                secret.Cache(),
@@ -154,8 +157,11 @@ func saToClusterRegistration(namespace, name string, obj runtime.Object) ([]rela
 	return nil, nil
 }
 
+// OnCluster enqueues the pending cluster registrations of a changed cluster.
+// OnChange waits for the cluster namespace to exist; the cluster changes when
+// agentmanagement has created that namespace and written it to the status.
 func (h *handler) OnCluster(key string, cluster *fleet.Cluster) (*fleet.Cluster, error) {
-	if cluster == nil || cluster.Status.Namespace == "" {
+	if cluster == nil {
 		return cluster, nil
 	}
 
@@ -227,9 +233,17 @@ func (h *handler) OnChange(request *fleet.ClusterRegistration, status fleet.Clus
 		return nil, status, err
 	}
 
-	if cluster.Status.Namespace == "" {
+	// The cluster namespace is computed, never read from the cluster's
+	// status: the agent may patch the status, and the namespace decides where
+	// the agent's service account and its RBAC are created.
+	clusterNamespace := names.ClusterNamespace(cluster.Namespace, cluster.Name)
+	if _, err := h.namespaceCache.Get(clusterNamespace); apierrors.IsNotFound(err) {
+		// Wait for the namespace to be created, e.g. by agentmanagement.
 		status.ClusterName = cluster.Name
+		h.clusterRegistration.EnqueueAfter(request.Namespace, request.Name, durations.ClusterRegisterDelay)
 		return nil, status, nil
+	} else if err != nil {
+		return nil, status, fmt.Errorf("failed to retrieve cluster namespace %s from cache: %w", clusterNamespace, err)
 	}
 
 	// set the Cluster as owner of the cluster registration request
@@ -257,18 +271,18 @@ func (h *handler) OnChange(request *fleet.ClusterRegistration, status fleet.Clus
 	}
 
 	saName := names.SafeConcatName(request.Name, string(request.UID))
-	sa, err := h.serviceAccountCache.Get(cluster.Status.Namespace, saName)
+	sa, err := h.serviceAccountCache.Get(clusterNamespace, saName)
 	if err != nil && apierrors.IsNotFound(err) {
 		// create request service account if missing
 		status.ClusterName = cluster.Name
-		return []runtime.Object{requestSA(saName, cluster, request)}, status, nil
+		return []runtime.Object{requestSA(saName, clusterNamespace, cluster, request)}, status, nil
 	} else if err != nil {
 		return nil, status, fmt.Errorf("failed to retrieve service account from cache: %w", err)
 	}
 
 	// try to get request service account's token
 	var secret *v1.Secret
-	if secret, err = h.authorizeCluster(sa, cluster, request); err != nil {
+	if secret, err = h.authorizeCluster(sa, clusterNamespace, cluster, request); err != nil {
 		return nil, status, fmt.Errorf("failed to authorize cluster, cannot get service account token: %w", err)
 	} else if secret == nil {
 		status.ClusterName = cluster.Name
@@ -287,7 +301,7 @@ func (h *handler) OnChange(request *fleet.ClusterRegistration, status fleet.Clus
 	}
 	if credToken == nil {
 		status.ClusterName = cluster.Name
-		return []runtime.Object{requestSA(saName, cluster, request)}, status, nil
+		return []runtime.Object{requestSA(saName, clusterNamespace, cluster, request)}, status, nil
 	}
 	if err := h.confirmRegisteredToken(cluster, request); err != nil {
 		// Retain the error even on a mismatch: the Cluster-change event that
@@ -317,7 +331,7 @@ func (h *handler) OnChange(request *fleet.ClusterRegistration, status fleet.Clus
 		secret,
 		// Update the existing service account 'request-UID' in the
 		// cluster namespace, e.g. 'cluster-fleet-default-NAME-ID'
-		requestSA(saName, cluster, request),
+		requestSA(saName, clusterNamespace, cluster, request),
 		// Add role bindings to manage bundledeployments and contents,
 		// the agent could previously only access clusterregistrations in
 		// the cluster registration namespace (e.g. 'fleet-default'). See
@@ -351,7 +365,7 @@ func (h *handler) OnChange(request *fleet.ClusterRegistration, status fleet.Clus
 				{
 					Kind:      "ServiceAccount",
 					Name:      saName,
-					Namespace: cluster.Status.Namespace,
+					Namespace: clusterNamespace,
 				},
 			},
 			RoleRef: rbacv1.RoleRef{
@@ -365,7 +379,7 @@ func (h *handler) OnChange(request *fleet.ClusterRegistration, status fleet.Clus
 		&rbacv1.RoleBinding{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      request.Name,
-				Namespace: cluster.Status.Namespace,
+				Namespace: clusterNamespace,
 				Labels: map[string]string{
 					fleet.ManagedLabel: "true",
 				},
@@ -374,7 +388,7 @@ func (h *handler) OnChange(request *fleet.ClusterRegistration, status fleet.Clus
 				{
 					Kind:      "ServiceAccount",
 					Name:      saName,
-					Namespace: cluster.Status.Namespace,
+					Namespace: clusterNamespace,
 				},
 			},
 			RoleRef: rbacv1.RoleRef{
@@ -396,7 +410,7 @@ func (h *handler) OnChange(request *fleet.ClusterRegistration, status fleet.Clus
 				{
 					Kind:      "ServiceAccount",
 					Name:      saName,
-					Namespace: cluster.Status.Namespace,
+					Namespace: clusterNamespace,
 				},
 			},
 			RoleRef: rbacv1.RoleRef{
@@ -749,7 +763,7 @@ func (h *handler) credentialToken(cluster *fleet.Cluster, request *fleet.Cluster
 	return token, nil
 }
 
-func (h *handler) authorizeCluster(sa *v1.ServiceAccount, cluster *fleet.Cluster, req *fleet.ClusterRegistration) (*v1.Secret, error) {
+func (h *handler) authorizeCluster(sa *v1.ServiceAccount, clusterNamespace string, cluster *fleet.Cluster, req *fleet.ClusterRegistration) (*v1.Secret, error) {
 	var secret *v1.Secret
 	var err error
 	if len(sa.Secrets) != 0 {
@@ -776,7 +790,7 @@ func (h *handler) authorizeCluster(sa *v1.ServiceAccount, cluster *fleet.Cluster
 		Type: AgentCredentialSecretType,
 		Data: map[string][]byte{
 			"token":               secret.Data["token"],
-			"deploymentNamespace": []byte(cluster.Status.Namespace),
+			"deploymentNamespace": []byte(clusterNamespace),
 			"clusterNamespace":    []byte(cluster.Namespace),
 			"clusterName":         []byte(cluster.Name),
 			"systemNamespace":     []byte(h.systemNamespace),
@@ -784,11 +798,11 @@ func (h *handler) authorizeCluster(sa *v1.ServiceAccount, cluster *fleet.Cluster
 	}, nil
 }
 
-func requestSA(saName string, cluster *fleet.Cluster, request *fleet.ClusterRegistration) *v1.ServiceAccount {
+func requestSA(saName, clusterNamespace string, cluster *fleet.Cluster, request *fleet.ClusterRegistration) *v1.ServiceAccount {
 	return &v1.ServiceAccount{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      saName,
-			Namespace: cluster.Status.Namespace,
+			Namespace: clusterNamespace,
 			Labels: map[string]string{
 				fleet.ManagedLabel: "true",
 			},
