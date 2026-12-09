@@ -2,7 +2,7 @@ module github.com/rancher/fleet
 
 go 1.26.0
 
-toolchain go1.26.11
+toolchain go1.26.12
 
 replace (
 	github.com/imdario/mergo => github.com/imdario/mergo v0.3.16
