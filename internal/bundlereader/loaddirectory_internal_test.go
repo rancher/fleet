@@ -457,3 +457,22 @@ func TestExtractQueryParams(t *testing.T) {
 		})
 	}
 }
+
+func TestRegistryLoginHost(t *testing.T) {
+	cases := map[string]string{
+		"oci://registry.example.com/charts/chart":      "registry.example.com",
+		"oci://registry.example.com:5000/charts/chart": "registry.example.com:5000",
+		"oci://10.0.0.5:5000/charts/chart":             "10.0.0.5:5000",
+		"oci://[fd00::5]/charts/chart":                 "[fd00::5]",
+		"oci://[fd00::5]:5000/charts/chart":            "[fd00::5]:5000",
+		"oci://registry.example.com:/charts/chart":     "registry.example.com",
+		"oci://[fd00::5]:/charts/chart":                "[fd00::5]",
+	}
+	for raw, want := range cases {
+		t.Run(raw, func(t *testing.T) {
+			u, err := url.Parse(raw)
+			require.NoError(t, err)
+			assert.Equal(t, want, registryLoginHost(u))
+		})
+	}
+}

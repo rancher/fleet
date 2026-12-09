@@ -60,3 +60,17 @@ resources:
   {{- end -}}
 {{- end -}}
 {{- end -}}
+
+{{/*
+IP family settings for Services, rendered from .Values.service. Renders
+nothing when neither ipFamilyPolicy nor ipFamilies is set, so that Kubernetes
+defaults apply.
+Usage: {{- with include "fleet.service-ip-families" $ }}{{ . | nindent 2 }}{{ end }}
+*/}}
+{{- define "fleet.service-ip-families" -}}
+{{- $service := .Values.service | default dict -}}
+{{- $spec := dict -}}
+{{- with $service.ipFamilyPolicy }}{{ $_ := set $spec "ipFamilyPolicy" . }}{{ end -}}
+{{- with $service.ipFamilies }}{{ $_ := set $spec "ipFamilies" . }}{{ end -}}
+{{- with $spec }}{{ toYaml . }}{{ end -}}
+{{- end -}}
