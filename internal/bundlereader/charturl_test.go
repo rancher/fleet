@@ -372,6 +372,11 @@ func Test_ChartURL_OCIEntryInHTTPIndex(t *testing.T) {
 			expected: "oci://registry.example.com/rancher/catalog/longhorn-crd",
 		},
 		{
+			name:     "registry with a port",
+			entryURL: "oci://localhost:5000/rancher/catalog/longhorn-crd:110.1.1_up1.12.2@" + digest,
+			expected: "oci://localhost:5000/rancher/catalog/longhorn-crd",
+		},
+		{
 			name:     "reference without tag is kept",
 			entryURL: "oci://registry.example.com/rancher/catalog/longhorn-crd",
 			expected: "oci://registry.example.com/rancher/catalog/longhorn-crd",
