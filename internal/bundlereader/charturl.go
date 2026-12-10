@@ -143,7 +143,30 @@ func ChartURL(ctx context.Context, location fleet.HelmOptions, auth Auth) (strin
 	if len(chart.URLs) == 0 {
 		return "", fmt.Errorf("no URLs found for chart %s %s at %s", chart.Name, chart.Version, repoURL)
 	}
-	return toAbsoluteURLIfNeeded(repoURL, chart.URLs[0])
+
+	chartURL, err := toAbsoluteURLIfNeeded(repoURL, chart.URLs[0])
+	if err != nil {
+		return "", err
+	}
+	return ociRepositoryURL(chartURL), nil
+}
+
+// ociRepositoryURL returns the OCI repository of an OCI chart reference, without
+// its tag or digest. An index.yaml may list a chart as
+// oci://host/path/chart:1.0.0_up1@sha256:..., which names one version. The
+// version is passed to Helm separately, and Helm refuses a reference that
+// carries a tag that is not its version, so only the repository is returned.
+// Anything that is not an OCI reference is returned as it is.
+func ociRepositoryURL(chartURL string) string {
+	if !strings.HasPrefix(chartURL, ociURLPrefix) {
+		return chartURL
+	}
+
+	ref, err := registry.ParseReference(strings.TrimPrefix(chartURL, ociURLPrefix))
+	if err != nil {
+		return chartURL
+	}
+	return ociURLPrefix + ref.Registry + "/" + ref.Repository
 }
 
 type helmRepoIndex interface {
