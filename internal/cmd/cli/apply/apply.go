@@ -547,11 +547,7 @@ func newBundle(ctx context.Context, name, baseDir string, opts Options) (*fleet.
 			return nil, nil, fmt.Errorf("decoding bundle %s: %w", name, err)
 		}
 	} else {
-		// fleet apply runs from the repository checkout root.
-		rootDir, err := os.Getwd()
-		if err != nil {
-			return nil, nil, fmt.Errorf("getting working directory: %w", err)
-		}
+		var err error
 		bundle, scans, err = bundlereader.NewBundle(ctx, name, baseDir, opts.BundleFile, &bundlereader.Options{
 			BundleFile:       opts.BundleFile,
 			Compress:         opts.Compress,
@@ -571,7 +567,7 @@ func newBundle(ctx context.Context, name, baseDir string, opts Options) (*fleet.
 				KeepFailHistory: opts.CorrectDriftKeepFailHistory,
 			},
 			ImagescanEnabled: opts.ImagescanEnabled,
-			RootDir:          rootDir,
+			RootDir:          opts.CheckoutRoot,
 			CheckoutRoot:     opts.CheckoutRoot,
 		})
 		if err != nil {
