@@ -130,9 +130,9 @@ jobs:
         run: |
           mkdir -p ~/.local/bin
           # renovate: datasource=github-releases depName=rancher/cli
-          RANCHER_CLI_VERSION="v2.15.4"
-          # renovate: datasource=github-release-attachments depName=rancher/cli digestVersion=v2.15.4
-          RANCHER_CLI_SUM_amd64="af09fea5e9e288249dada5beff94a3be3cc3c880dbec13006de584cf1fa41f06"
+          RANCHER_CLI_VERSION="v2.16.0"
+          # renovate: datasource=github-release-attachments depName=rancher/cli digestVersion=v2.16.0
+          RANCHER_CLI_SUM_amd64="b4e374179cc6c66c5971bf629abd1d38e06d35a45145b1f6c6cc3b5788240807"
           curl -fsSL -o "rancher-linux-amd64-${RANCHER_CLI_VERSION}.tar.gz" \
             "https://github.com/rancher/cli/releases/download/${RANCHER_CLI_VERSION}/rancher-linux-amd64-${RANCHER_CLI_VERSION}.tar.gz"
           echo "${RANCHER_CLI_SUM_amd64}  rancher-linux-amd64-${RANCHER_CLI_VERSION}.tar.gz" | sha256sum -c -
