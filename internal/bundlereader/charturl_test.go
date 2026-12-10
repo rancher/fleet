@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -347,6 +348,68 @@ func Test_ChartURL(t *testing.T) {
 
 			if url != c.expected {
 				t.Errorf("expected %q, got %q", c.expected, url)
+			}
+		})
+	}
+}
+
+func Test_ChartURL_OCIEntryInHTTPIndex(t *testing.T) {
+	const digest = "sha256:e8c6a97910d7859295575343a07f4edaa2e076efd9ec5802e5071031cea7d613"
+
+	cases := []struct {
+		name     string
+		entryURL string
+		expected string
+	}{
+		{
+			name:     "tag and digest are dropped",
+			entryURL: "oci://registry.example.com/rancher/catalog/longhorn-crd:110.1.1_up1.12.2@" + digest,
+			expected: "oci://registry.example.com/rancher/catalog/longhorn-crd",
+		},
+		{
+			name:     "tag only is dropped",
+			entryURL: "oci://registry.example.com/rancher/catalog/longhorn-crd:110.1.1_up1.12.2",
+			expected: "oci://registry.example.com/rancher/catalog/longhorn-crd",
+		},
+		{
+			name:     "reference without tag is kept",
+			entryURL: "oci://registry.example.com/rancher/catalog/longhorn-crd",
+			expected: "oci://registry.example.com/rancher/catalog/longhorn-crd",
+		},
+		{
+			name:     "http chart URL is kept",
+			entryURL: "assets/longhorn-crd/longhorn-crd-110.1.1+up1.12.2.tgz",
+			expected: "", // made absolute below
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			index := "apiVersion: v1\nentries:\n  longhorn-crd:\n  - name: longhorn-crd\n    version: 110.1.1+up1.12.2\n    urls:\n    - " + c.entryURL + "\n"
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/index.yaml" {
+					http.NotFound(w, r)
+					return
+				}
+				_, _ = w.Write([]byte(index))
+			}))
+			defer srv.Close()
+
+			expected := c.expected
+			if expected == "" {
+				expected = srv.URL + "/" + c.entryURL
+			}
+
+			got, err := bundlereader.ChartURL(context.Background(), fleet.HelmOptions{
+				Chart:   "longhorn-crd",
+				Repo:    srv.URL,
+				Version: "110.1.1+up1.12.2",
+			}, bundlereader.Auth{})
+			if err != nil {
+				t.Fatalf("expected no error, got %v", err)
+			}
+			if got != expected {
+				t.Errorf("expected %q, got %q", expected, got)
 			}
 		})
 	}
