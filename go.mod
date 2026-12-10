@@ -63,7 +63,7 @@ require (
 	github.com/jpillora/backoff v1.1.0
 	github.com/klauspost/compress v1.20.5
 	github.com/moby/moby/api v1.57.0
-	github.com/onsi/ginkgo/v2 v2.34.0
+	github.com/onsi/ginkgo/v2 v2.35.0
 	github.com/onsi/gomega v1.44.0
 	github.com/opencontainers/go-digest v1.0.0
 	github.com/opencontainers/image-spec v1.1.1
