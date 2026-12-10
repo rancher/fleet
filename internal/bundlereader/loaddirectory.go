@@ -366,7 +366,10 @@ func downloadOCIChart(name, version, path string, auth Auth) (string, error) {
 		return "", err
 	}
 	defer os.RemoveAll(temp)
-	httpClient := getHTTPClientForHelmRegistry(auth)
+	httpClient, err := getHTTPClientForHelmRegistry(auth)
+	if err != nil {
+		return "", err
+	}
 	authorizer := orasauth.Client{Client: httpClient}
 	authorizer.SetUserAgent(httputils.UserAgent())
 
@@ -394,7 +397,6 @@ func downloadOCIChart(name, version, path string, auth Auth) (string, error) {
 
 		err = registryClient.Login(
 			addr,
-			registry.LoginOptInsecure(auth.InsecureSkipVerify),
 			registry.LoginOptBasicAuth(auth.Username, auth.Password),
 		)
 		if err != nil {
@@ -408,7 +410,6 @@ func downloadOCIChart(name, version, path string, auth Auth) (string, error) {
 	if auth.Username != "" && auth.Password != "" {
 		getterOptions = append(getterOptions, helmgetter.WithBasicAuth(auth.Username, auth.Password))
 	}
-	getterOptions = append(getterOptions, helmgetter.WithInsecureSkipVerifyTLS(auth.InsecureSkipVerify))
 
 	c := downloader.ChartDownloader{
 		Verify:       downloader.VerifyNever,
