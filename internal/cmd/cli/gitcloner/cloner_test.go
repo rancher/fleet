@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -989,5 +990,46 @@ func TestGetCABundleFromFile(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestResetDir(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "workspace")
+	if err := os.MkdirAll(filepath.Join(dir, ".git", "objects"), 0750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".git", "config"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "file.txt"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := resetDir(dir); err != nil {
+		t.Fatalf("resetDir: %v", err)
+	}
+	after, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(before, after) {
+		t.Error("resetDir replaced the directory itself, want it kept in place")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("resetDir left %d entries, want 0", len(entries))
+	}
+	missing := filepath.Join(t.TempDir(), "missing")
+	if err := resetDir(missing); err != nil {
+		t.Fatalf("resetDir on missing path: %v", err)
+	}
+	if info, err := os.Stat(missing); err != nil || !info.IsDir() {
+		t.Errorf("resetDir did not create missing directory: %v", err)
 	}
 }
