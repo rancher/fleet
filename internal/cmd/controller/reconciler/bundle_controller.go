@@ -769,6 +769,33 @@ func (r *BundleReconciler) getOCIReference(ctx context.Context, bundle *fleet.Bu
 	return fmt.Sprintf("oci://%s/%s:latest", string(ref), bundle.Spec.ContentsID), nil
 }
 
+func copiedLabels(labels map[string]string) map[string]string {
+	copied := maps.Clone(labels)
+	for _, key := range []string{
+		fleet.InternalSecretLabel,
+		fleet.InternalBundleLabel,
+		fleet.BundleDeploymentOwnershipLabel,
+		fleet.ContentNameLabel,
+	} {
+		delete(copied, key)
+	}
+	if len(copied) == 0 {
+		return nil
+	}
+
+	return copied
+}
+
+func copiedAnnotations(annotations map[string]string) map[string]string {
+	copied := maps.Clone(annotations)
+	delete(copied, corev1.LastAppliedConfigAnnotation)
+	if len(copied) == 0 {
+		return nil
+	}
+
+	return copied
+}
+
 // cloneConfigMap clones a config map, identified by the provided name and
 // namespace, to the namespace of the provided bundle deployment bd. This makes
 // the config map available to agents when deploying bd to downstream clusters.
@@ -801,8 +828,10 @@ func (r *BundleReconciler) copyConfigMap(
 	// clone the config map, and just change the namespace so it's in the target's namespace
 	targetCM := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      cm.Name,
-			Namespace: bd.Namespace,
+			Name:        cm.Name,
+			Namespace:   bd.Namespace,
+			Labels:      copiedLabels(cm.Labels),
+			Annotations: copiedAnnotations(cm.Annotations),
 		},
 		Data:       cm.Data,
 		BinaryData: cm.BinaryData,
@@ -814,6 +843,8 @@ func (r *BundleReconciler) copyConfigMap(
 
 	updated := targetCM.DeepCopy()
 	result, err := controllerutil.CreateOrUpdate(ctx, r.Client, targetCM, func() error {
+		targetCM.Labels = updated.Labels
+		targetCM.Annotations = updated.Annotations
 		targetCM.Data = updated.Data
 		targetCM.BinaryData = updated.BinaryData
 
@@ -872,6 +903,9 @@ func (r *BundleReconciler) copySecret(
 	if secretType != "" {
 		targetSecret.Labels = map[string]string{fleet.InternalSecretLabel: "true"}
 		targetSecret.Type = corev1.SecretType(secretType)
+	} else {
+		targetSecret.Labels = copiedLabels(secret.Labels)
+		targetSecret.Annotations = copiedAnnotations(secret.Annotations)
 	}
 
 	if err := controllerutil.SetControllerReference(bd, targetSecret, r.Scheme); err != nil {
@@ -880,6 +914,10 @@ func (r *BundleReconciler) copySecret(
 
 	updated := targetSecret.DeepCopy()
 	result, err := controllerutil.CreateOrUpdate(ctx, r.Client, targetSecret, func() error {
+		if secretType == "" {
+			targetSecret.Labels = updated.Labels
+			targetSecret.Annotations = updated.Annotations
+		}
 		targetSecret.Data = updated.Data
 		targetSecret.StringData = updated.StringData
 
