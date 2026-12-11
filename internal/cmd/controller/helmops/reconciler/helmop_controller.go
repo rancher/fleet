@@ -179,24 +179,8 @@ func (r *HelmOpReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 }
 
 func (r *HelmOpReconciler) createUpdateBundle(ctx context.Context, helmop *fleet.HelmOp) (*fleet.Bundle, error) {
-	b := &fleet.Bundle{}
-	nsName := types.NamespacedName{
-		Name:      helmop.Name,
-		Namespace: helmop.Namespace,
-	}
-
-	err := r.Get(ctx, nsName, b)
-	if err != nil && !k8serrors.IsNotFound(err) {
-		return nil, err
-	}
-
-	if err == nil && b.Spec.HelmOpOptions == nil {
-		// A gitOps bundle with the same name exists; abort.
-		return nil, fmt.Errorf("a non-helmops bundle already exists with name %s; aborting", helmop.Name)
-	}
-
 	// calculate the new representation of the helmop resource
-	bundle := r.calculateBundle(helmop)
+	desired := r.calculateBundle(helmop)
 
 	// Resolve the Rancher CA bundle in the controller and store it in HelmOpOptions so
 	// the agent (whose service account cannot read cattle-system secrets) can use it.
@@ -204,17 +188,30 @@ func (r *HelmOpReconciler) createUpdateBundle(ctx context.Context, helmop *fleet
 	if err != nil {
 		return nil, fmt.Errorf("could not get Rancher CA bundle: %w", err)
 	}
-	bundle.Spec.HelmOpOptions.CABundle = cab
+	desired.Spec.HelmOpOptions.CABundle = cab
 
-	if err := r.handleVersion(ctx, b, bundle, helmop); err != nil {
-		return nil, err
+	bundle := &fleet.Bundle{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      helmop.Name,
+			Namespace: helmop.Namespace,
+		},
 	}
-
-	updated := bundle.DeepCopy()
 	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, bundle, func() error {
-		bundle.Spec = updated.Spec
-		bundle.Annotations = updated.Annotations
-		bundle.Labels = updated.Labels
+		if bundle.ResourceVersion != "" && bundle.Spec.HelmOpOptions == nil {
+			// A gitOps bundle with the same name exists; abort.
+			return fmt.Errorf("a non-helmops bundle already exists with name %s; aborting", helmop.Name)
+		}
+
+		// Select the version from the same Bundle read used for the update.
+		// If polling updates it meanwhile, the resource version must conflict
+		// rather than applying a stale decision to a newly read Bundle.
+		if err := r.handleVersion(ctx, bundle, desired, helmop); err != nil {
+			return err
+		}
+
+		bundle.Spec = desired.Spec
+		bundle.Annotations = desired.Annotations
+		bundle.Labels = desired.Labels
 		return nil
 	})
 
@@ -292,9 +289,21 @@ func (r *HelmOpReconciler) handleVersion(ctx context.Context, oldBundle *fleet.B
 	}
 
 	if !helmChartSpecChanged(oldBundle.Spec.Helm, bundle.Spec.Helm, helmop.Status.Version) {
-		bundle.Spec.Helm.Version = helmop.Status.Version
+		// Nonempty status can also lag behind the Bundle. Reuse it only
+		// when both observations agree on the resolved version.
+		if helmop.Status.Version != "" && helmop.Status.Version == oldBundle.Spec.Helm.Version {
+			bundle.Spec.Helm.Version = helmop.Status.Version
+			return nil
+		}
 
-		return nil
+		// The cached status may lag behind the existing Bundle. Keep the
+		// polling job's last resolved version until that job updates it.
+		if usesPolling(*helmop) {
+			bundle.Spec.Helm.Version = oldBundle.Spec.Helm.Version
+			return nil
+		}
+		// Without polling, resolve the requested version below instead of
+		// replacing the Bundle's version with empty or inconsistent status.
 	}
 
 	version, err := getChartVersion(ctx, r.Client, *helmop, bundle.Spec.HelmOpOptions.CABundle)

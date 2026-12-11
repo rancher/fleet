@@ -482,19 +482,21 @@ func TestReconcile_ErrorCreatingBundleIsShownInStatus(t *testing.T) {
 			},
 		)
 
-		client.EXPECT().Get(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(1).DoAndReturn(
+		client.EXPECT().Get(gomock.Any(), gomock.Any(), OfType(&fleet.Bundle{}), gomock.Any()).Times(1).DoAndReturn(
 			func(ctx context.Context, req types.NamespacedName, bundle *fleet.Bundle, opts ...any) error {
 				return errors.New("this is a test error")
 			},
 		)
 
-		client.EXPECT().Get(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(1).DoAndReturn(
+		client.EXPECT().Get(gomock.Any(), gomock.Any(), OfType(&fleet.HelmOp{}), gomock.Any()).Times(1).DoAndReturn(
 			func(ctx context.Context, req types.NamespacedName, bundle *fleet.HelmOp, opts ...any) error {
 				return nil
 			},
 		)
 
 		client.EXPECT().List(gomock.Any(), gomock.AssignableToTypeOf(&fleet.PolicyList{}), gomock.Any()).Return(nil)
+
+		expectCABundleLookup(client)
 
 		statusClient := mocks.NewMockStatusWriter(mockCtrl)
 		client.EXPECT().Status().Return(statusClient).Times(1)
@@ -655,26 +657,20 @@ func TestReconcile_ErrorCreatingBundleIfBundleWithSameNameExists(t *testing.T) {
 		},
 	)
 
-	client.EXPECT().Get(gomock.Any(), gomock.Any(), gomock.Any(), fleet.Bundle{}).AnyTimes().DoAndReturn(
+	client.EXPECT().Get(gomock.Any(), namespacedName, OfType(&fleet.Bundle{}), gomock.Any()).DoAndReturn(
 		func(ctx context.Context, req types.NamespacedName, bundle *fleet.Bundle, opts ...any) error {
 			bundle.ObjectMeta = metav1.ObjectMeta{
-				Name:      "my-workload",
-				Namespace: "default",
+				Name:            "my-workload",
+				Namespace:       "default",
+				ResourceVersion: "1",
 			}
-
 			return nil
 		},
 	)
-
-	client.EXPECT().Get(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().Return(nil)
-
-	client.EXPECT().Get(gomock.Any(), gomock.Any(), gomock.Any(), fleet.HelmOp{}).AnyTimes().DoAndReturn(
-		func(ctx context.Context, req types.NamespacedName, bundle *fleet.HelmOp, opts ...any) error {
-			return nil
-		},
-	)
+	client.EXPECT().Get(gomock.Any(), namespacedName, OfType(&fleet.HelmOp{}), gomock.Any()).Return(nil)
 
 	client.EXPECT().List(gomock.Any(), gomock.AssignableToTypeOf(&fleet.PolicyList{}), gomock.Any()).Return(nil)
+	expectCABundleLookup(client)
 
 	expectedErrorMsg := "non-helmops bundle already exists"
 	statusClient := mocks.NewMockStatusWriter(mockCtrl)
@@ -745,7 +741,7 @@ func TestReconcile_CreatesBundleAndUpdatesStatus(t *testing.T) {
 		},
 	)
 
-	client.EXPECT().Get(gomock.Any(), namespacedName, gomock.Any(), gomock.Any()).Times(2).
+	client.EXPECT().Get(gomock.Any(), namespacedName, gomock.Any(), gomock.Any()).Times(1).
 		DoAndReturn(
 			func(ctx context.Context, req types.NamespacedName, bundle *fleet.Bundle, opts ...any) error {
 				return k8serrors.NewNotFound(schema.GroupResource{}, "Not found")
@@ -795,6 +791,163 @@ func TestReconcile_CreatesBundleAndUpdatesStatus(t *testing.T) {
 	}
 	if res.RequeueAfter != 0 {
 		t.Errorf("expecting no requeue on successful reconciliation, but got RequeueAfter: %v", res.RequeueAfter)
+	}
+}
+
+func TestHandleVersion_CachedStatus(t *testing.T) {
+	cases := []struct {
+		name      string
+		requested string
+		previous  string
+		status    string
+		expected  string
+	}{
+		{
+			name:      "exact version with empty cached status",
+			requested: "0.1.0",
+			previous:  "0.1.0",
+			expected:  "0.1.0",
+		},
+		{
+			name:      "constraint with empty cached status",
+			requested: "0.x.x",
+			previous:  "0.1.0",
+			expected:  "0.2.0",
+		},
+		{
+			name:      "changed exact version with empty cached status",
+			requested: "0.2.0",
+			previous:  "0.1.0",
+			expected:  "0.2.0",
+		},
+		{
+			name:      "exact version with populated status",
+			requested: "0.1.0",
+			previous:  "0.1.0",
+			status:    "0.1.0",
+			expected:  "0.1.0",
+		},
+		{
+			name:      "constraint with populated status",
+			requested: "0.x.x",
+			previous:  "0.1.0",
+			status:    "0.1.0",
+			expected:  "0.2.0",
+		},
+		{
+			name:      "exact version with stale populated status",
+			requested: "0.2.0",
+			previous:  "0.2.0",
+			status:    "0.1.0",
+			expected:  "0.2.0",
+		},
+		{
+			name:      "constraint with stale populated status",
+			requested: "0.x.x",
+			previous:  "0.2.0",
+			status:    "0.1.0",
+			expected:  "0.2.0",
+		},
+		{
+			name:      "changed exact version with stale populated status",
+			requested: "0.2.0",
+			previous:  "0.1.0",
+			status:    "0.0.5",
+			expected:  "0.2.0",
+		},
+		{
+			name:      "intentional downgrade with stale populated status",
+			requested: "0.1.0",
+			previous:  "0.2.0",
+			status:    "0.0.5",
+			expected:  "0.1.0",
+		},
+		{
+			name:      "exact version with status ahead of bundle",
+			requested: "0.2.0",
+			previous:  "0.1.0",
+			status:    "0.2.0",
+			expected:  "0.2.0",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svr := createHelmServer()
+			defer svr.Close()
+
+			client := mocks.NewMockK8sClient(gomock.NewController(t))
+			expectCABundleLookup(client)
+			r := HelmOpReconciler{Client: client}
+			helmop := &fleet.HelmOp{
+				Spec: fleet.HelmOpSpec{
+					InsecureSkipTLSverify: true,
+					BundleSpec: fleet.BundleSpec{
+						BundleDeploymentOptions: fleet.BundleDeploymentOptions{
+							Helm: &fleet.HelmOptions{
+								Repo:    svr.URL,
+								Chart:   "alpine",
+								Version: tc.requested,
+							},
+						},
+					},
+				},
+				Status: fleet.HelmOpStatus{Version: tc.status},
+			}
+			bundle := r.calculateBundle(helmop.DeepCopy())
+			oldBundle := bundle.DeepCopy()
+			oldBundle.Spec.Helm.Version = tc.previous
+
+			if err := r.handleVersion(t.Context(), oldBundle, bundle, helmop); err != nil {
+				t.Fatal(err)
+			}
+			if got := bundle.Spec.Helm.Version; got != tc.expected {
+				t.Errorf("expected bundle version %q, got %q", tc.expected, got)
+			}
+			if got := helmop.Status.Version; got != tc.expected {
+				t.Errorf("expected status version %q, got %q", tc.expected, got)
+			}
+		})
+	}
+}
+
+func TestHandleVersion_PollingWithInconsistentCachedStatus(t *testing.T) {
+	for _, version := range []string{"0.x.x", "*", ""} {
+		for _, cachedVersion := range []string{"", "0.0.5"} {
+			t.Run(version+"/status="+cachedVersion, func(t *testing.T) {
+				// The polling job owns version resolution. This path must not need
+				// credentials or a registry lookup to preserve its previous result.
+				client := mocks.NewMockK8sClient(gomock.NewController(t))
+				r := HelmOpReconciler{Client: client}
+				helmop := &fleet.HelmOp{
+					Spec: fleet.HelmOpSpec{
+						PollingInterval: &metav1.Duration{Duration: time.Minute},
+						BundleSpec: fleet.BundleSpec{
+							BundleDeploymentOptions: fleet.BundleDeploymentOptions{
+								Helm: &fleet.HelmOptions{
+									Repo:    "oci://registry.invalid/charts/alpine",
+									Version: version,
+								},
+							},
+						},
+					},
+					Status: fleet.HelmOpStatus{Version: cachedVersion},
+				}
+				bundle := r.calculateBundle(helmop)
+				oldBundle := bundle.DeepCopy()
+				oldBundle.Spec.Helm.Version = "0.1.0"
+
+				if err := r.handleVersion(t.Context(), oldBundle, bundle, helmop); err != nil {
+					t.Fatal(err)
+				}
+				if got := bundle.Spec.Helm.Version; got != "0.1.0" {
+					t.Errorf("expected previous bundle version 0.1.0, got %q", got)
+				}
+				if helmop.Status.Version != cachedVersion {
+					t.Errorf("expected status version to remain untouched, got %q", helmop.Status.Version)
+				}
+			})
+		}
 	}
 }
 
