@@ -68,7 +68,7 @@ jobs:
         uses: rancher-eio/read-vault-secrets@0da85151ad1f19ed7986c41587e45aac1ace74b6 # v3
         with:
           secrets: |
-            github/token/rancher--fleet-test-data--contents--workflows--write token | CI_PUSH_FLEET_TEST_DATA
+            github/token/rancher--fleet-test-data--contents--workflows--write token | CI_PUSH_FLEET_TEST_DATA ;
             github/token/rancher--fleet--contents--pull_requests--workflows--write token | CI_PUSH_FLEET_WORKFLOWS_PRS
 
       - name: create release branch in fleet-test-data
