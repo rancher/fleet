@@ -1306,6 +1306,15 @@ func TestReconcile_DownstreamResourcesGeneration_Increment(t *testing.T) {
 					DoAndReturn(func(ctx context.Context, key types.NamespacedName, s *corev1.Secret, opts ...any) error {
 						s.Name = "my-secret"
 						s.Namespace = "default"
+						s.Labels = map[string]string{
+							"example.com/role":                     "demo",
+							fleetv1.InternalSecretLabel:            "true",
+							fleetv1.BundleDeploymentOwnershipLabel: "other",
+						}
+						s.Annotations = map[string]string{
+							"example.com/note":                 "demo",
+							corev1.LastAppliedConfigAnnotation: "{\"data\":{}}",
+						}
 						s.Data = map[string][]byte{"key": []byte("value")}
 						return nil
 					})
@@ -1314,7 +1323,15 @@ func TestReconcile_DownstreamResourcesGeneration_Increment(t *testing.T) {
 				mc.EXPECT().Get(gomock.Any(), types.NamespacedName{Namespace: "cluster-ns", Name: "my-secret"}, gomock.AssignableToTypeOf(&corev1.Secret{}), gomock.Any()).
 					Return(&k8serrors.StatusError{ErrStatus: metav1.Status{Code: http.StatusNotFound}})
 				mc.EXPECT().Create(gomock.Any(), gomock.AssignableToTypeOf(&corev1.Secret{}), gomock.Any()).
-					Return(nil)
+					DoAndReturn(func(ctx context.Context, s *corev1.Secret, opts ...any) error {
+						if diff := cmp.Diff(map[string]string{"example.com/role": "demo"}, s.Labels); diff != "" {
+							t.Errorf("copied secret labels mismatch (-want +got):\n%s", diff)
+						}
+						if diff := cmp.Diff(map[string]string{"example.com/note": "demo"}, s.Annotations); diff != "" {
+							t.Errorf("copied secret annotations mismatch (-want +got):\n%s", diff)
+						}
+						return nil
+					})
 
 				// Patch to increment generation
 				mc.EXPECT().Patch(gomock.Any(), gomock.AssignableToTypeOf(&fleetv1.BundleDeployment{}), gomock.Any()).
@@ -1349,6 +1366,11 @@ func TestReconcile_DownstreamResourcesGeneration_Increment(t *testing.T) {
 					DoAndReturn(func(ctx context.Context, key types.NamespacedName, cm *corev1.ConfigMap, opts ...any) error {
 						cm.Name = "my-config"
 						cm.Namespace = "default"
+						cm.Labels = map[string]string{"example.com/role": "demo"}
+						cm.Annotations = map[string]string{
+							"example.com/note":                 "demo",
+							corev1.LastAppliedConfigAnnotation: "{}",
+						}
 						cm.Data = map[string]string{"key": "new-value"}
 						return nil
 					})
@@ -1358,11 +1380,20 @@ func TestReconcile_DownstreamResourcesGeneration_Increment(t *testing.T) {
 					DoAndReturn(func(ctx context.Context, key types.NamespacedName, cm *corev1.ConfigMap, opts ...any) error {
 						cm.Name = "my-config"
 						cm.Namespace = "cluster-ns"
+						cm.Labels = map[string]string{"example.com/role": "stale"}
 						cm.Data = map[string]string{"key": "old-value"}
 						return nil
 					})
 				mc.EXPECT().Update(gomock.Any(), gomock.AssignableToTypeOf(&corev1.ConfigMap{}), gomock.Any()).
-					Return(nil)
+					DoAndReturn(func(ctx context.Context, cm *corev1.ConfigMap, opts ...any) error {
+						if diff := cmp.Diff(map[string]string{"example.com/role": "demo"}, cm.Labels); diff != "" {
+							t.Errorf("copied config map labels mismatch (-want +got):\n%s", diff)
+						}
+						if diff := cmp.Diff(map[string]string{"example.com/note": "demo"}, cm.Annotations); diff != "" {
+							t.Errorf("copied config map annotations mismatch (-want +got):\n%s", diff)
+						}
+						return nil
+					})
 
 				// Patch to increment generation
 				mc.EXPECT().Patch(gomock.Any(), gomock.AssignableToTypeOf(&fleetv1.BundleDeployment{}), gomock.Any()).
