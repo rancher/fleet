@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -261,10 +262,29 @@ func extractQueryParams(u *url.URL) (ref string, sshKey []byte, depth int, err e
 	return ref, sshKey, depth, nil
 }
 
-// resetDir removes path if it exists and recreates it as an empty directory.
+// resetDir empties path, creating it if needed, so a mount point at path survives.
 func resetDir(path string) error {
-	if err := os.RemoveAll(path); err != nil {
+	info, err := os.Stat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return os.MkdirAll(path, 0750)
+		}
 		return err
 	}
-	return os.MkdirAll(path, 0750)
+	if !info.IsDir() {
+		if err := os.RemoveAll(path); err != nil {
+			return err
+		}
+		return os.MkdirAll(path, 0750)
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if err := os.RemoveAll(filepath.Join(path, entry.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
 }
