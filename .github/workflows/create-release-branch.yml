@@ -86,6 +86,10 @@ jobs:
               echo "Could not create branch $BRANCH."
             fi
 
+            echo "Configuring git username and email"
+            git config --global user.name "fleet-bot"
+            git config --global user.email fleet@suse.de
+
             git push -u origin $BRANCH
           fi
 
