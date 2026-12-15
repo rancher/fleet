@@ -89,6 +89,7 @@ jobs:
             echo "Configuring git username and email"
             git config --global user.name "fleet-bot"
             git config --global user.email fleet@suse.de
+            git config url."https://x-access-token:${{ env.GITHUB_TOKEN }}@github.com/".insteadOf https://github.com/
 
             git push -u origin $BRANCH
           fi
