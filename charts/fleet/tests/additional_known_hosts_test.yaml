@@ -65,7 +65,7 @@ tests:
 
   - it: should leave the config map untouched if no additional entries are set
     set:
-      additionalKnownHosts: {}
+      additionalKnownHosts: []
     template: configmap_known_hosts.yaml
     asserts:
       - hasDocuments:
