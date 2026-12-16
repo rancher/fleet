@@ -643,6 +643,16 @@ func TestGetContentOCI(t *testing.T) {
 			},
 		},
 		{
+			name:    "OCI URL with version including build metadata",
+			source:  "oci://ghcr.io/rancher/fleet-test-configmap-chart",
+			version: "0.1.0+up0.1.0",
+			result: []string{
+				"fleet-test-configmap-chart/Chart.yaml",
+				"fleet-test-configmap-chart/values.yaml",
+				"fleet-test-configmap-chart/templates/configmap.yaml",
+			},
+		},
+		{
 			name:        "OCI URL with invalid version",
 			source:      "oci://ghcr.io/rancher/fleet-test-configmap-chart",
 			version:     "latest",
@@ -673,20 +683,17 @@ func TestGetContentOCI(t *testing.T) {
 		},
 	}
 
-	assert := assert.New(t)
-
-	base := t.TempDir()
-
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			base := t.TempDir()
 			result, err := bundlereader.GetContent(context.Background(), base, c.source, c.version, bundlereader.Auth{}, false, []string{})
 			if c.expectedErr == "" {
 				require.NoError(t, err)
 				for k := range result {
-					assert.Contains(c.result, k)
+					assert.Contains(t, c.result, k)
 				}
 			} else {
-				assert.ErrorContains(err, c.expectedErr, c.name)
+				assert.ErrorContains(t, err, c.expectedErr, c.name)
 			}
 		})
 	}

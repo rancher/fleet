@@ -37,31 +37,6 @@ func TestNormalize(t *testing.T) {
 	}
 }
 
-func TestToTag(t *testing.T) {
-	cases := []struct {
-		version  string
-		expected string
-	}{
-		{version: "", expected: ""},
-		{version: "1.2.3", expected: "1.2.3"},
-		{version: "v1.2.3", expected: "v1.2.3"},
-		{version: "1.2", expected: "1.2"},
-		{version: "109.0.1+up1.0.2", expected: "109.0.1_up1.0.2"},
-		{version: "109.0.1_up1.0.2", expected: "109.0.1_up1.0.2"},
-		{version: "v109.0.1_up1.0.2", expected: "v109.0.1_up1.0.2"},
-		{version: "1.2.3-rc1_build01", expected: "1.2.3-rc1_build01"},
-		{version: "1.2.3-rc1+build01", expected: "1.2.3-rc1_build01"},
-	}
-
-	for _, c := range cases {
-		t.Run(c.version, func(t *testing.T) {
-			if got := helmversion.ToTag(c.version); got != c.expected {
-				t.Errorf("expected %q, got %q", c.expected, got)
-			}
-		})
-	}
-}
-
 func TestParse(t *testing.T) {
 	cases := []struct {
 		version     string
