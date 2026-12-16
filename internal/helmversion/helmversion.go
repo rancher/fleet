@@ -38,6 +38,11 @@ func FromTag(tag string) string {
 	return strings.ReplaceAll(tag, tagMetadataSeparator, metadataSeparator)
 }
 
+// ToTag is the inverse of FromTag, mimicking the transformation applied by Helm to semver strings, as OCI tags cannot contain certain characters.
+func ToTag(version string) string {
+	return strings.ReplaceAll(version, metadataSeparator, tagMetadataSeparator)
+}
+
 // Parse parses a chart version, rejecting a version semver only accepts loosely,
 // such as 1.2 for 1.2.0. Fleet hands the version it resolves on as the chart
 // version, and a loose spelling is refused further down, before a single bundle

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/rancher/fleet/internal/helmversion"
 	"helm.sh/helm/v4/pkg/downloader"
 	helmgetter "helm.sh/helm/v4/pkg/getter"
 	"helm.sh/helm/v4/pkg/registry"
@@ -234,7 +235,7 @@ func getContent(ctx context.Context, base, source, version string, auth Auth, di
 
 	// OCI registries are handled via Helm; the downloaded chart is then read locally.
 	if strings.HasPrefix(source, ociURLPrefix) {
-		source, err = downloadOCIChart(source, version, temp, auth)
+		source, err = downloadOCIChart(source, helmversion.ToTag(version), temp, auth)
 		if err != nil {
 			return nil, fmt.Errorf("downloading OCI chart from %q: %w", redactURL(orgSource), err)
 		}
