@@ -679,6 +679,12 @@ func TestGetContentOCI(t *testing.T) {
 			expectedErr: "helm chart download: improper constraint: \"latest\"",
 		},
 		{
+			name:        "Full OCI URL with invalid version",
+			source:      "oci://ghcr.io/rancher/fleet-test-configmap-chart:0.1.0_up0.1.0@sha256:530f09d34b7dc8982fcab67e1420a3acff82b766189875bad0305b820d8c3a8c",
+			version:     "9.9.9",
+			expectedErr: "helm chart download: chart reference and version mismatch: 9.9.9 is not 0.1.0_up0.1.0",
+		},
+		{
 			name:        "Non-existing OCI URL without version",
 			source:      "oci://non-existing-hostname/charts/chart",
 			expectedErr: "dial tcp: lookup non-existing-hostname",

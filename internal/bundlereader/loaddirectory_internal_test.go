@@ -759,22 +759,24 @@ func TestLoadDirectoryLocalDependencies(t *testing.T) {
 	}
 }
 
-func Test_getDigestFromOCIURL(t *testing.T) {
+func Test_parseTagFromOCIURL(t *testing.T) {
 	tests := []struct {
-		uri, expected string
+		uri, expectedTag, expectedDigest string
 	}{
-		{uri: "registry.example.com/image/name", expected: ""},
-		{uri: "registry.example.com/image/name:tag", expected: ""},
-		{uri: "registry.example.com/image/name@sha256:deadbeef", expected: "deadbeef"},
-		{uri: "registry.example.com/image/name:tag@sha256:deadbeef", expected: "deadbeef"},
-		{uri: "oci://registry.example.com/name", expected: ""},
-		{uri: "oci://registry.example.com/name:tag", expected: ""},
-		{uri: "oci://registry.example.com/name:tag@sha256:deadbeef", expected: "deadbeef"},
-		{uri: "oci://registry.example.com/name@sha256:deadbeef", expected: "deadbeef"},
+		{uri: "registry.example.com/image/name"},
+		{uri: "registry.example.com/image/name:tag", expectedTag: "tag"},
+		{uri: "registry.example.com/image/name@sha256:deadbeef", expectedDigest: "deadbeef"},
+		{uri: "registry.example.com/image/name:tag@sha256:deadbeef", expectedTag: "tag", expectedDigest: "deadbeef"},
+		{uri: "oci://registry.example.com/name"},
+		{uri: "oci://registry.example.com/name:tag", expectedTag: "tag"},
+		{uri: "oci://registry.example.com/name:tag@sha256:deadbeef", expectedTag: "tag", expectedDigest: "deadbeef"},
+		{uri: "oci://registry.example.com/name@sha256:deadbeef", expectedDigest: "deadbeef"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.uri, func(t *testing.T) {
-			assert.Equalf(t, tt.expected, getDigestFromOCIURL(tt.uri), "getDigestFromOCIURL(%v)", tt.uri)
+			tag, digest := getTagDigestFromOCIURL(tt.uri)
+			assert.Equalf(t, tt.expectedTag, tag, "parseTagFromOCIURL(%v), tag", tt.uri)
+			assert.Equalf(t, tt.expectedDigest, digest, "parseTagFromOCIURL(%v), digest", tt.uri)
 		})
 	}
 }
