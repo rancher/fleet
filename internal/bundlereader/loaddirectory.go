@@ -15,14 +15,12 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/google/go-containerregistry/pkg/name"
 	"helm.sh/helm/v4/pkg/downloader"
 	helmgetter "helm.sh/helm/v4/pkg/getter"
 	"helm.sh/helm/v4/pkg/registry"
 
 	"github.com/rancher/fleet/internal/content"
 	"github.com/rancher/fleet/internal/helmupdater"
-	"github.com/rancher/fleet/internal/helmversion"
 	"github.com/rancher/fleet/internal/httputils"
 	fleet "github.com/rancher/fleet/pkg/apis/fleet.cattle.io/v1alpha1"
 	orasauth "oras.land/oras-go/v2/registry/remote/auth"
@@ -239,9 +237,11 @@ func getContent(ctx context.Context, base, source, version string, auth Auth, di
 		// When version is both provided via argument and as part of the OCI URI, Helm's ChartDownloader will verify they match exactly
 		// For versions with SemVer build metadata ("+suffix"), the tag will differ from the original version string, due to the "+" character not allowed in the URI
 		// Helm replaces that with "_", so we need to account for that specific corner case here
+		// Workaround: when OCI URLs include a digest, the chart uses it for retrieving instead of the tag
+		//             providing the version here would only make it use it for validation, which fails in this specific case.
 		downloadVersion := version
-		if tag := parseTagFromOCIURL(source); helmversion.FromTag(tag) == version {
-			downloadVersion = tag
+		if digest := getDigestFromOCIURL(source); digest != "" && strings.Contains(version, "+") {
+			downloadVersion = ""
 		}
 
 		source, err = downloadOCIChart(source, downloadVersion, temp, auth)
@@ -362,11 +362,10 @@ func getContent(ctx context.Context, base, source, version string, auth Auth, di
 	return files, nil
 }
 
-func parseTagFromOCIURL(source string) string {
-	source = strings.TrimPrefix(source, ociURLPrefix) // drop OCI scheme
-	source, _, _ = strings.CutLast(source, "@")       // drop digest if present
-	if ref, err := name.NewTag(source, name.WithDefaultTag("")); err == nil {
-		return ref.TagStr()
+func getDigestFromOCIURL(source string) string {
+	const digestAnchor = "@sha256:"
+	if x := strings.Index(source, digestAnchor); x >= 0 {
+		return source[x+len(digestAnchor):]
 	}
 	return ""
 }
