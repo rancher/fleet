@@ -643,10 +643,46 @@ func TestGetContentOCI(t *testing.T) {
 			},
 		},
 		{
+			name:    "OCI URL with version including build metadata",
+			source:  "oci://ghcr.io/rancher/fleet-test-configmap-chart",
+			version: "0.1.0+up0.1.0",
+			result: []string{
+				"fleet-test-configmap-chart/Chart.yaml",
+				"fleet-test-configmap-chart/values.yaml",
+				"fleet-test-configmap-chart/templates/configmap.yaml",
+			},
+		},
+		{
+			name:    "Full OCI URL including digest",
+			source:  "oci://ghcr.io/rancher/fleet-test-configmap-chart:0.1.0_up0.1.0@sha256:530f09d34b7dc8982fcab67e1420a3acff82b766189875bad0305b820d8c3a8c",
+			version: "0.1.0+up0.1.0",
+			result: []string{
+				"fleet-test-configmap-chart/Chart.yaml",
+				"fleet-test-configmap-chart/values.yaml",
+				"fleet-test-configmap-chart/templates/configmap.yaml",
+			},
+		},
+		{
+			// NOTE: this test the specific case of a OCI URL for a version with build metadata, and no digest
+			// This case is not fully supported by Helm at the moment (see helm/helm#32992) so this test covers that.
+			// When this tests starts failing, it means that Helm has fixed the issue.
+			// Then we can change this test to expect success and re-evaluate the workaround introduced by https://github.com/rancher/fleet/pull/6247
+			name:        "Helm support for OCI with build metadata still incomplete",
+			source:      "oci://ghcr.io/rancher/fleet-test-configmap-chart:0.1.0_up0.1.0",
+			version:     "0.1.0+up0.1.0",
+			expectedErr: "helm chart download: chart reference and version mismatch",
+		},
+		{
 			name:        "OCI URL with invalid version",
 			source:      "oci://ghcr.io/rancher/fleet-test-configmap-chart",
 			version:     "latest",
 			expectedErr: "helm chart download: improper constraint: \"latest\"",
+		},
+		{
+			name:        "Full OCI URL with invalid version",
+			source:      "oci://ghcr.io/rancher/fleet-test-configmap-chart:0.1.0_up0.1.0@sha256:530f09d34b7dc8982fcab67e1420a3acff82b766189875bad0305b820d8c3a8c",
+			version:     "9.9.9",
+			expectedErr: "helm chart download: chart reference and version mismatch: 9.9.9 is not 0.1.0_up0.1.0",
 		},
 		{
 			name:        "Non-existing OCI URL without version",
@@ -673,20 +709,17 @@ func TestGetContentOCI(t *testing.T) {
 		},
 	}
 
-	assert := assert.New(t)
-
-	base := t.TempDir()
-
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			base := t.TempDir()
 			result, err := bundlereader.GetContent(context.Background(), base, c.source, c.version, bundlereader.Auth{}, false, []string{})
 			if c.expectedErr == "" {
 				require.NoError(t, err)
 				for k := range result {
-					assert.Contains(c.result, k)
+					assert.Contains(t, c.result, k)
 				}
 			} else {
-				assert.ErrorContains(err, c.expectedErr, c.name)
+				assert.ErrorContains(t, err, c.expectedErr, c.name)
 			}
 		})
 	}

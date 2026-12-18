@@ -15,12 +15,14 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/google/go-containerregistry/pkg/name"
 	"helm.sh/helm/v4/pkg/downloader"
 	helmgetter "helm.sh/helm/v4/pkg/getter"
 	"helm.sh/helm/v4/pkg/registry"
 
 	"github.com/rancher/fleet/internal/content"
 	"github.com/rancher/fleet/internal/helmupdater"
+	"github.com/rancher/fleet/internal/helmversion"
 	"github.com/rancher/fleet/internal/httputils"
 	fleet "github.com/rancher/fleet/pkg/apis/fleet.cattle.io/v1alpha1"
 	orasauth "oras.land/oras-go/v2/registry/remote/auth"
@@ -234,7 +236,20 @@ func getContent(ctx context.Context, base, source, version string, auth Auth, di
 
 	// OCI registries are handled via Helm; the downloaded chart is then read locally.
 	if strings.HasPrefix(source, ociURLPrefix) {
-		source, err = downloadOCIChart(source, version, temp, auth)
+		// When version is both provided via argument and as part of the OCI URI, Helm's ChartDownloader will verify they match exactly
+		// For versions with SemVer build metadata ("+suffix"), the tag will differ from the original version string, due to the "+" character not allowed in the URI
+		// Helm replaces that with "_", so we need to account for that specific corner case here
+		// Workaround: when OCI URLs include a digest, the chart uses it for retrieving instead of the tag
+		//             providing the version makes helm validate it against the tag, but fails for versions with build metadata
+		//             by validating ourselves then dropping the version, we skip that faulty validation.
+		downloadVersion := version
+		if tag, digest := getTagDigestFromOCIURL(source); digest != "" {
+			if tag == "" || helmversion.FromTag(tag) == version {
+				downloadVersion = ""
+			}
+		}
+
+		source, err = downloadOCIChart(source, downloadVersion, temp, auth)
 		if err != nil {
 			return nil, fmt.Errorf("downloading OCI chart from %q: %w", redactURL(orgSource), err)
 		}
@@ -350,6 +365,15 @@ func getContent(ctx context.Context, base, source, version string, auth Auth, di
 	}
 
 	return files, nil
+}
+
+func getTagDigestFromOCIURL(source string) (tag string, digest string) {
+	source = strings.TrimPrefix(source, ociURLPrefix) // drop OCI scheme
+	source, digest, _ = strings.CutLast(source, "@sha256:")
+	if ref, err := name.NewTag(source, name.WithDefaultTag("")); err == nil {
+		tag = ref.TagStr()
+	}
+	return
 }
 
 // downloadOCIChart uses Helm to download charts from OCI based registries
