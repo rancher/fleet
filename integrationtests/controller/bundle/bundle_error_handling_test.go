@@ -7,6 +7,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/rancher/fleet/integrationtests/utils"
+	"github.com/rancher/fleet/internal/names"
 	"github.com/rancher/fleet/pkg/apis/fleet.cattle.io/v1alpha1"
 	"github.com/rancher/wrangler/v3/pkg/genericcondition"
 
@@ -41,6 +42,8 @@ var _ = Describe("Bundle controller error handling", Ordered, func() {
 		Expect(k8sClient.Create(ctx, ns)).ToNot(HaveOccurred())
 	}
 
+	// createCluster creates a Cluster, statusNamespace must be its computed
+	// cluster namespace, see names.ClusterNamespace.
 	createCluster := func(name, namespace, statusNamespace string, labels map[string]string) *v1alpha1.Cluster {
 		cluster := &v1alpha1.Cluster{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: labels},
@@ -123,9 +126,9 @@ var _ = Describe("Bundle controller error handling", Ordered, func() {
 		return testID
 	}
 
-	setupClusters := func(cluster1Name, cluster2Name, testID string, clusterLabels []map[string]string) (*v1alpha1.Cluster, *v1alpha1.Cluster) {
-		cluster1NS := "cluster1-ns-" + testID
-		cluster2NS := "cluster2-ns-" + testID
+	setupClusters := func(cluster1Name, cluster2Name string, clusterLabels []map[string]string) (*v1alpha1.Cluster, *v1alpha1.Cluster) {
+		cluster1NS := names.ClusterNamespace(bundleNS, cluster1Name)
+		cluster2NS := names.ClusterNamespace(bundleNS, cluster2Name)
 
 		createNamespace(cluster1NS)
 		createNamespace(cluster2NS)
@@ -136,7 +139,7 @@ var _ = Describe("Bundle controller error handling", Ordered, func() {
 		return cluster1, cluster2
 	}
 
-	cleanupResources := func(bundle *v1alpha1.Bundle, bundleName, testID string, resources ...client.Object) {
+	cleanupResources := func(bundle *v1alpha1.Bundle, bundleName string, resources ...client.Object) {
 		_ = k8sClient.Delete(ctx, bundle)
 		Eventually(func() int {
 			return len(getBundleDeployments(bundleName, bundleNS).Items)
@@ -144,10 +147,10 @@ var _ = Describe("Bundle controller error handling", Ordered, func() {
 
 		for _, resource := range resources {
 			_ = k8sClient.Delete(ctx, resource)
+			if c, ok := resource.(*v1alpha1.Cluster); ok {
+				_ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: names.ClusterNamespace(c.Namespace, c.Name)}})
+			}
 		}
-
-		_ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "cluster1-ns-" + testID}})
-		_ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "cluster2-ns-" + testID}})
 	}
 
 	BeforeAll(func() {
@@ -173,7 +176,7 @@ var _ = Describe("Bundle controller error handling", Ordered, func() {
 		BeforeEach(func() {
 			bundleName = "test-bundle-uid"
 			testID = generateTestID()
-			cluster1, cluster2 = setupClusters("cluster1", "cluster2", testID, []map[string]string{
+			cluster1, cluster2 = setupClusters("cluster1", "cluster2", []map[string]string{
 				{"env": "test"},
 				{"env": "test"},
 			})
@@ -190,7 +193,7 @@ var _ = Describe("Bundle controller error handling", Ordered, func() {
 		})
 
 		AfterEach(func() {
-			cleanupResources(bundle, bundleName, testID, content, cluster1, cluster2)
+			cleanupResources(bundle, bundleName, content, cluster1, cluster2)
 		})
 
 		It("should not delete existing bundledeployments when bundle deployment creation fails", func() {
@@ -243,15 +246,13 @@ var _ = Describe("Bundle controller error handling", Ordered, func() {
 			cluster1   *v1alpha1.Cluster
 			cluster2   *v1alpha1.Cluster
 			bundleName string
-			testID     string
 			cluster1NS string
 			cluster2NS string
 		)
 
 		BeforeEach(func() {
 			bundleName = "test-bundle-continue"
-			testID = generateTestID()
-			cluster1, cluster2 = setupClusters("cluster1-continue", "cluster2-continue", testID, []map[string]string{
+			cluster1, cluster2 = setupClusters("cluster1-continue", "cluster2-continue", []map[string]string{
 				{"env": "test", "order": "1"},
 				{"env": "test", "order": "2"},
 			})
@@ -271,7 +272,7 @@ var _ = Describe("Bundle controller error handling", Ordered, func() {
 		})
 
 		AfterEach(func() {
-			cleanupResources(bundle, bundleName, testID, cluster1, cluster2)
+			cleanupResources(bundle, bundleName, cluster1, cluster2)
 		})
 
 		It("should continue processing second bundledeployment when first fails", func() {
@@ -332,14 +333,12 @@ var _ = Describe("Bundle controller error handling", Ordered, func() {
 			bundle     *v1alpha1.Bundle
 			cluster    *v1alpha1.Cluster
 			bundleName string
-			testID     string
 			clusterNS  string
 		)
 
 		BeforeEach(func() {
 			bundleName = "test-bundle-reason"
-			testID = generateTestID()
-			clusterNS = "cluster-ns-" + testID
+			clusterNS = names.ClusterNamespace(bundleNS, "cluster-reason")
 
 			createNamespace(clusterNS)
 
@@ -348,7 +347,7 @@ var _ = Describe("Bundle controller error handling", Ordered, func() {
 
 		AfterEach(func() {
 			if bundle != nil {
-				cleanupResources(bundle, bundleName, testID, cluster)
+				cleanupResources(bundle, bundleName, cluster)
 			} else {
 				_ = k8sClient.Delete(ctx, cluster)
 			}
@@ -460,7 +459,7 @@ var _ = Describe("Bundle controller error handling", Ordered, func() {
 		BeforeEach(func() {
 			testID = generateTestID()
 			bundleName = "bundle-594-" + testID
-			clusterNS = "cluster-ns-594-" + testID
+			clusterNS = names.ClusterNamespace(bundleNS, "cluster-594-"+testID)
 
 			createNamespace(clusterNS)
 			cluster = createCluster("cluster-594-"+testID, bundleNS, clusterNS, map[string]string{"env": "test-594-" + testID})

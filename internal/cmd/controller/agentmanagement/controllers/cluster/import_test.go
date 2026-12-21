@@ -24,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	kubernetesfake "k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/rancher/fleet/internal/cmd/controller/agentmanagement/agent"
 	"github.com/rancher/fleet/internal/cmd/controller/agentmanagement/scheduling"
@@ -1293,5 +1294,169 @@ func TestEnqueueLocalClusterOnConfig_NilConfig(t *testing.T) {
 	ih := importHandler{}
 	if err := ih.enqueueLocalClusterOnConfig(nil); err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+// kubeconfig with an exec credential plugin (typical for cloud cluster imports)
+var validKubeconfig = []byte(`apiVersion: v1
+kind: Config
+clusters:
+- cluster:
+    server: https://127.0.0.1:6443
+  name: test-cluster
+contexts:
+- context:
+    cluster: test-cluster
+    user: test-user
+  name: test-context
+current-context: test-context
+preferences: {}
+users:
+- name: test-user
+  user:
+`)
+
+func TestValidateRawConfig(t *testing.T) {
+	testCases := []struct {
+		name    string
+		config  []byte
+		wantErr string
+	}{
+		{
+			name:   "valid config",
+			config: validKubeconfig,
+		},
+		{
+			name: "non-nil user auth-provider",
+			config: append(validKubeconfig, []byte(`
+    auth-provider:
+      name: my-provider
+      config:
+        key1: val1`)...),
+			wantErr: "auth-provider",
+		},
+		{
+			name: "non-nil user exec",
+			config: append(validKubeconfig, []byte(`
+    exec:
+      apiVersion: client.authentication.k8s.io/v1beta1
+      command: /usr/bin/aws-iam-authenticator`)...),
+			wantErr: "user exec",
+		},
+		{
+			name: "non-empty user tokenFile",
+			config: append(validKubeconfig, []byte(`
+    tokenFile: /foo/bar/baz`)...),
+			wantErr: "tokenFile",
+		},
+		{
+			name: "non-empty user client-certificate",
+			config: append(validKubeconfig, []byte(`
+    client-certificate: /path/to/my/file.crt`)...),
+			wantErr: "client-certificate",
+		},
+		{
+			name: "non-empty user client-key",
+			config: append(validKubeconfig, []byte(`
+    client-key: /path/to/my/other-file.key`)...),
+			wantErr: "client-key",
+		},
+		{
+			name: "non-empty cluster certificate-authority",
+			config: append(validKubeconfig, []byte(`
+clusters:
+- name: test-cluster
+  cluster:
+    certificate-authority: /path/to/a/cert.pem`)...),
+			wantErr: "certificate-authority",
+		},
+		{
+			name: "non-empty cluster proxy-url",
+			config: append(validKubeconfig, []byte(`
+clusters:
+- name: test-cluster
+  cluster:
+    proxy-url: https://example.com/path`)...),
+			wantErr: "proxy-url",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			clientConfig, err := clientcmd.NewClientConfigFromBytes(tc.config)
+			if err != nil {
+				t.Fatalf("failed to get client config from input data: %v", err)
+			}
+
+			raw, err := clientConfig.RawConfig()
+			if err != nil {
+				t.Fatal("failed to create raw config")
+			}
+
+			err = validateKubeConfig(raw)
+			if tc.wantErr != "" {
+				if err == nil {
+					t.Fatal("expected error but got nil")
+				}
+
+				if !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("substring %q not contained in %v", tc.wantErr, err)
+				}
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+}
+
+// Only validates that the exec provider is set to nil, which ensures that sanitizeKubeConfig is actually called (other
+// fields may not be as easily reachable).
+func TestRestConfigFromKubeConfig_NilExecProvider(t *testing.T) {
+	//nolint: gocritic // we deliberately assign to a different slice, as we build invalid config by appending to valid
+	//data.
+	input := append(validKubeconfig, []byte(`
+    exec:
+      apiVersion: client.authentication.k8s.io/v1beta1
+      command: /usr/bin/aws-iam-authenticator`)...)
+
+	cases := map[string]struct {
+		data         []byte
+		agentTLSMode string
+		expectErr    bool
+	}{
+		"strict mode: ExecProvider rejected if not nil": {
+			data:         input,
+			agentTLSMode: config.AgentTLSModeStrict,
+			expectErr:    true,
+		},
+		"system-store mode: ExecProvider rejected if not nil": {
+			data:         input,
+			agentTLSMode: config.AgentTLSModeSystemStore,
+			expectErr:    true,
+		},
+		"invalid TLS mode returns error": {
+			data:         input,
+			agentTLSMode: "invalid-mode",
+			expectErr:    true,
+		},
+	}
+
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			ih := &importHandler{}
+			_, err := ih.restConfigFromKubeConfig(c.data, c.agentTLSMode)
+			if c.expectErr {
+				if err == nil {
+					t.Fatal("expected error but got nil")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
 	}
 }

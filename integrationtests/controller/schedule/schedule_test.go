@@ -32,7 +32,7 @@ var _ = Describe("Schedule updates triggered by cluster updates", func() {
 	When("a Cluster living in the same namespace as a schedule is updated to match the schedule's targets", func() {
 		It("schedules the cluster", func() {
 			By("creating the cluster and schedule")
-			cluster, err := utils.CreateCluster(ctx, k8sClient, "cluster", namespace, nil, namespace)
+			cluster, err := utils.CreateCluster(ctx, k8sClient, "cluster", namespace, nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(cluster).To(Not(BeNil()))
 
@@ -101,7 +101,7 @@ var _ = Describe("Schedule updates triggered by cluster updates", func() {
 		// is lost.
 		It("keeps the cluster active for the schedule's duration, on every cycle", func() {
 			By("creating the cluster and a schedule which starts every 5 seconds for 2 seconds")
-			cluster, err := utils.CreateCluster(ctx, k8sClient, "cluster", namespace, nil, namespace)
+			cluster, err := utils.CreateCluster(ctx, k8sClient, "cluster", namespace, nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(cluster).To(Not(BeNil()))
 
@@ -156,7 +156,7 @@ var _ = Describe("Schedule updates triggered by cluster updates", func() {
 	When("another Cluster with a different shard ID and matching the schedule's targets is added into the same namespace", func() {
 		It("schedules the cluster", func() {
 			By("creating the cluster and schedule")
-			cluster, err := utils.CreateCluster(ctx, k8sClient, "cluster", namespace, nil, namespace)
+			cluster, err := utils.CreateCluster(ctx, k8sClient, "cluster", namespace, nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(cluster).To(Not(BeNil()))
 
@@ -202,7 +202,7 @@ var _ = Describe("Schedule updates triggered by cluster updates", func() {
 
 			By("adding another cluster with a different shard ID to the same namespace")
 			labels := map[string]string{"fleet.cattle.io/shard-ref": "different-shard"}
-			shardedCluster, err := utils.CreateCluster(ctx, k8sClient, "cluster2", namespace, labels, namespace)
+			shardedCluster, err := utils.CreateCluster(ctx, k8sClient, "cluster2", namespace, labels)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(shardedCluster).To(Not(BeNil()))
 

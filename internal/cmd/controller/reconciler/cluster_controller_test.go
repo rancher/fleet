@@ -7,7 +7,9 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/rancher/fleet/internal/cmd/controller/finalize"
+	"github.com/rancher/fleet/internal/names"
 	fleet "github.com/rancher/fleet/pkg/apis/fleet.cattle.io/v1alpha1"
+	"github.com/rancher/fleet/pkg/durations"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -93,8 +95,48 @@ var _ = Describe("ClusterReconciler", func() {
 		})
 	})
 
+	Context("Reconcile cluster namespace", func() {
+		var computedNamespace string
+
+		BeforeEach(func() {
+			cluster.Finalizers = []string{finalize.ClusterFinalizer}
+			computedNamespace = names.ClusterNamespace(cluster.Namespace, cluster.Name)
+		})
+
+		It("waits for the computed namespace, even if the status names an existing namespace", func() {
+			// The agent may patch the status to point at any namespace.
+			k8sclient = fake.NewClientBuilder().
+				WithScheme(sch).
+				WithObjects(cluster, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: cluster.Status.Namespace}}).
+				WithStatusSubresource(&fleet.Cluster{}).
+				Build()
+			reconciler.Client = k8sclient
+
+			result, err := reconciler.Reconcile(ctx, req)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(Equal(durations.ClusterRegisterDelay))
+		})
+
+		It("overwrites an agent-chosen namespace in the status with the computed one", func() {
+			k8sclient = fake.NewClientBuilder().
+				WithScheme(sch).
+				WithObjects(cluster, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: computedNamespace}}).
+				WithStatusSubresource(&fleet.Cluster{}).
+				Build()
+			reconciler.Client = k8sclient
+
+			_, err := reconciler.Reconcile(ctx, req)
+			Expect(err).NotTo(HaveOccurred())
+
+			updated := &fleet.Cluster{}
+			Expect(k8sclient.Get(ctx, req.NamespacedName, updated)).To(Succeed())
+			Expect(updated.Status.Namespace).To(Equal(computedNamespace))
+		})
+	})
+
 	Context("Reconcile deletion", func() {
 		var clusterNamespace *corev1.Namespace
+		var statusNamespace *corev1.Namespace
 		var agentBundle *fleet.Bundle
 
 		BeforeEach(func() {
@@ -103,6 +145,13 @@ var _ = Describe("ClusterReconciler", func() {
 			cluster.DeletionTimestamp = &now
 
 			clusterNamespace = &corev1.Namespace{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: names.ClusterNamespace(cluster.Namespace, cluster.Name),
+				},
+			}
+			// The agent may patch the status to point at any namespace,
+			// deleting the cluster must not delete that one.
+			statusNamespace = &corev1.Namespace{
 				ObjectMeta: metav1.ObjectMeta{
 					Name: cluster.Status.Namespace,
 				},
@@ -119,7 +168,7 @@ var _ = Describe("ClusterReconciler", func() {
 		JustBeforeEach(func() {
 			k8sclient = fake.NewClientBuilder().
 				WithScheme(sch).
-				WithObjects(cluster, clusterNamespace, agentBundle).
+				WithObjects(cluster, clusterNamespace, statusNamespace, agentBundle).
 				WithStatusSubresource(&fleet.Cluster{}).
 				Build()
 
@@ -140,6 +189,9 @@ var _ = Describe("ClusterReconciler", func() {
 			err = k8sclient.Get(ctx, client.ObjectKey{Name: clusterNamespace.Name}, ns)
 			Expect(err).To(HaveOccurred())
 			Expect(errors.IsNotFound(err)).To(BeTrue(), "cluster namespace should be deleted")
+
+			// Check the namespace named in the status is kept
+			Expect(k8sclient.Get(ctx, client.ObjectKey{Name: statusNamespace.Name}, ns)).To(Succeed())
 
 			// Check fleet-agent bundle is deleted
 			b := &fleet.Bundle{}

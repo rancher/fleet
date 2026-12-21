@@ -41,6 +41,10 @@ type Options struct {
 	// RootDir is the repository checkout root. Helm values files may reference
 	// files anywhere below it. Defaults to the bundle directory.
 	RootDir string
+	// CheckoutRoot, if set, is the directory that local chart sources must
+	// resolve into, after following symlinks. The git job sets it to the
+	// repository checkout.
+	CheckoutRoot string
 }
 
 // NewBundle reads the fleet.yaml, from stdin, or basedir, or a file in basedir.
@@ -66,8 +70,16 @@ func NewBundle(ctx context.Context, name, baseDir, file string, opts *Options) (
 		if file, err := setupIOReader(baseDir); err != nil {
 			return nil, nil, fmt.Errorf("failed to open existing fleet.yaml in %q: %w", baseDir, err)
 		} else if file != nil {
-			in = file
 			defer file.Close()
+			// The fleet.yaml may be a symlink. Check it before reading, so
+			// that it cannot pull content from outside the checkout. The
+			// error names only the file, not where it points.
+			if opts.CheckoutRoot != "" {
+				if err := CheckWithinRoot(opts.CheckoutRoot, file.Name()); err != nil {
+					return nil, nil, errInvalidSource(filepath.Base(file.Name()))
+				}
+			}
+			in = file
 		} else {
 			// Create a new buffer if opening both files resulted in "IsNotExist" errors.
 			in = bytes.NewBufferString("{}")
@@ -203,7 +215,7 @@ func bundleFromDir(ctx context.Context, name, baseDir string, bundleData []byte,
 
 	propagateHelmChartProperties(&fy.BundleSpec)
 
-	resources, err := readResources(ctx, &fy.BundleSpec, opts.Compress, baseDir, opts.RootDir, opts.Auth, opts.HelmRepoURLRegex, opts.BundleFile)
+	resources, err := readResources(ctx, &fy.BundleSpec, opts.Compress, baseDir, opts.RootDir, opts.CheckoutRoot, opts.Auth, opts.HelmRepoURLRegex, opts.BundleFile)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed reading resources for %q: %w", baseDir, err)
 	}

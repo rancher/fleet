@@ -128,6 +128,7 @@ func Register(ctx context.Context, appCtx *AppContext, systemNamespace string, d
 		),
 		systemNamespace,
 		systemRegistrationNamespace,
+		appCtx.Core.Namespace(),
 		appCtx.Core.ServiceAccount(),
 		appCtx.Core.Secret(),
 		appCtx.RBAC.Role(),

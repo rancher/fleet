@@ -9,6 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/rancher/fleet/integrationtests/utils"
+	"github.com/rancher/fleet/internal/names"
 	v1alpha1 "github.com/rancher/fleet/pkg/apis/fleet.cattle.io/v1alpha1"
 )
 
@@ -33,7 +34,7 @@ var _ = Describe("GitRepo Status Fields", func() {
 
 	When("Bundle changes", func() {
 		BeforeEach(func() {
-			cluster, err := utils.CreateCluster(ctx, k8sClient, "cluster", namespace, nil, namespace)
+			cluster, err := utils.CreateCluster(ctx, k8sClient, "cluster", namespace, nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(cluster).To(Not(BeNil()))
 			targets := []v1alpha1.BundleTarget{
@@ -63,7 +64,7 @@ var _ = Describe("GitRepo Status Fields", func() {
 
 			bd = &v1alpha1.BundleDeployment{}
 			Eventually(func() bool {
-				err = k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: "name"}, bd)
+				err = k8sClient.Get(ctx, types.NamespacedName{Namespace: names.ClusterNamespace(namespace, "cluster"), Name: "name"}, bd)
 				return err == nil
 			}).Should(BeTrue())
 		})
@@ -96,7 +97,7 @@ var _ = Describe("GitRepo Status Fields", func() {
 			By("Updating the BundleDeployment status to ready")
 			bd := &v1alpha1.BundleDeployment{}
 			Eventually(func() error {
-				err := k8sClient.Get(ctx, bundleName, bd)
+				err := k8sClient.Get(ctx, types.NamespacedName{Namespace: names.ClusterNamespace(namespace, "cluster"), Name: "name"}, bd)
 				if err != nil {
 					return err
 				}

@@ -81,7 +81,11 @@ func parseSource(src, pwd string) (sourceInfo, error) {
 
 	// 6. Fall back to local path. Resolve relative paths against pwd so that the
 	// caller does not need to track the working directory separately.
-	rawPath := cleanSrc
+	// The path is cleaned because the containment check treats
+	// "a/link/.." as "a", while the operating system would follow "link"
+	// and then go to the parent of its target, which may be outside the
+	// repository. Reading the cleaned path reads what was checked.
+	rawPath := filepath.Clean(cleanSrc)
 	if !filepath.IsAbs(rawPath) && pwd != "" {
 		rawPath = filepath.Join(pwd, rawPath)
 	}

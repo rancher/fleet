@@ -1,7 +1,6 @@
 package bundle
 
 import (
-	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -85,7 +84,7 @@ var _ = Describe("Bundle target DownstreamResources", Ordered, func() {
 			By("finding the BundleDeployment for cluster one")
 			var clusterOneBD *v1alpha1.BundleDeployment
 			for i := range bdList.Items {
-				if strings.Contains(bdList.Items[i].Namespace, "cluster-one") {
+				if bdList.Items[i].Labels[v1alpha1.ClusterLabel] == "one" {
 					clusterOneBD = &bdList.Items[i]
 					break
 				}
@@ -217,7 +216,7 @@ var _ = Describe("Bundle target DownstreamResources", Ordered, func() {
 
 			By("verifying target-secret-two is copied to cluster one's namespace")
 			for _, bd := range bdList.Items {
-				if !strings.Contains(bd.Namespace, "cluster-one") {
+				if bd.Labels[v1alpha1.ClusterLabel] != "one" {
 					continue
 				}
 				bdNs := bd.Namespace
@@ -232,7 +231,7 @@ var _ = Describe("Bundle target DownstreamResources", Ordered, func() {
 
 			By("verifying target-secret-two is NOT copied to other cluster namespaces")
 			for _, bd := range bdList.Items {
-				if strings.Contains(bd.Namespace, "cluster-one") {
+				if bd.Labels[v1alpha1.ClusterLabel] == "one" {
 					continue
 				}
 				bdNs := bd.Namespace

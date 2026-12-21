@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 
+	"github.com/rancher/fleet/internal/cmd/controller/agentmanagement/controllers/resources"
 	"github.com/rancher/fleet/internal/config"
 	"github.com/rancher/fleet/internal/names"
 	"github.com/rancher/fleet/internal/registration"
@@ -33,6 +34,7 @@ var _ = Describe("ClusterRegistration OnChange", func() {
 		cluster *fleet.Cluster
 		sa      *corev1.ServiceAccount
 
+		nsCache                       *fake.MockNonNamespacedCacheInterface[*corev1.Namespace]
 		saCache                       *fake.MockCacheInterface[*corev1.ServiceAccount]
 		secretCache                   *fake.MockCacheInterface[*corev1.Secret]
 		secretController              *fake.MockControllerInterface[*corev1.Secret, *corev1.SecretList]
@@ -44,11 +46,24 @@ var _ = Describe("ClusterRegistration OnChange", func() {
 		recorder                      *record.FakeRecorder
 		h                             *handler
 		notFound                      = apierrors.NewNotFound(schema.GroupResource{}, "")
-		anError                       = errors.New("an error occurred")
+
+		// clusterNamespace is the computed namespace of the Cluster
+		// fleet-default/cluster, agentChosenNamespace a value an agent could
+		// patch into the Cluster's status.
+		clusterNamespace     = names.ClusterNamespace("fleet-default", "cluster")
+		agentChosenNamespace = "cluster-fleet-default-victim"
+
+		// clusterNamespaceExists controls whether the namespace cache finds
+		// a namespace. lookedUpNamespaces and enqueuedAfter record the calls.
+		clusterNamespaceExists bool
+		lookedUpNamespaces     []string
+		enqueuedAfter          []string
+		anError                = errors.New("an error occurred")
 	)
 
 	BeforeEach(func() {
 		ctrl := gomock.NewController(GinkgoT())
+		nsCache = fake.NewMockNonNamespacedCacheInterface[*corev1.Namespace](ctrl)
 		saCache = fake.NewMockCacheInterface[*corev1.ServiceAccount](ctrl)
 		secretCache = fake.NewMockCacheInterface[*corev1.Secret](ctrl)
 		secretController = fake.NewMockControllerInterface[*corev1.Secret, *corev1.SecretList](ctrl)
@@ -58,6 +73,18 @@ var _ = Describe("ClusterRegistration OnChange", func() {
 		tokenCache = fake.NewMockCacheInterface[*fleet.ClusterRegistrationToken](ctrl)
 		crCache = fake.NewMockCacheInterface[*fleet.ClusterRegistration](ctrl)
 		clusterRegistrationController.EXPECT().Cache().Return(crCache).AnyTimes()
+		clusterNamespaceExists, lookedUpNamespaces, enqueuedAfter = false, nil, nil
+		nsCache.EXPECT().Get(gomock.Any()).DoAndReturn(func(name string) (*corev1.Namespace, error) {
+			lookedUpNamespaces = append(lookedUpNamespaces, name)
+			if !clusterNamespaceExists {
+				return nil, notFound
+			}
+			return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}, nil
+		}).AnyTimes()
+		clusterRegistrationController.EXPECT().EnqueueAfter(gomock.Any(), gomock.Any(), gomock.Any()).Do(
+			func(namespace, name string, _ time.Duration) {
+				enqueuedAfter = append(enqueuedAfter, namespace+"/"+name)
+			}).AnyTimes()
 		recorder = record.NewFakeRecorder(10)
 
 		h = &handler{
@@ -66,6 +93,7 @@ var _ = Describe("ClusterRegistration OnChange", func() {
 			clusterRegistration:         clusterRegistrationController,
 			clusterCache:                clusterCache,
 			clusters:                    clusterClient,
+			namespaceCache:              nsCache,
 			secretsCache:                secretCache,
 			secrets:                     secretController,
 			serviceAccountCache:         saCache,
@@ -632,10 +660,18 @@ var _ = Describe("ClusterRegistration OnChange", func() {
 			).AnyTimes()
 		})
 
-		When("cluster status has no namespace", func() {
-			It("sets the cluster name into the registrations status", func() {
+		When("the cluster namespace does not exist yet", func() {
+			BeforeEach(func() {
+				// An agent-chosen namespace in the status, which exists, must
+				// not end the wait.
+				cluster.Status = fleet.ClusterStatus{Namespace: agentChosenNamespace}
+			})
+
+			It("sets the cluster name into the registrations status and waits", func() {
 				objs, newStatus, err := h.OnChange(request, status)
 				Expect(err).ToNot(HaveOccurred())
+				Expect(lookedUpNamespaces).To(ConsistOf(clusterNamespace))
+				Expect(enqueuedAfter).To(ConsistOf("fleet-default/request-1"))
 				Expect(objs).To(BeEmpty())
 				Expect(newStatus.Granted).To(BeFalse())
 				Expect(newStatus.ClusterName).To(Equal("cluster"))
@@ -644,15 +680,18 @@ var _ = Describe("ClusterRegistration OnChange", func() {
 
 		When("service account does not exist", func() {
 			BeforeEach(func() {
-				cluster.Status = fleet.ClusterStatus{Namespace: "fleet-default"}
+				// The agent may patch the status, the value must be ignored.
+				cluster.Status = fleet.ClusterStatus{Namespace: agentChosenNamespace}
+				clusterNamespaceExists = true
 				saCache.EXPECT().Get(gomock.Any(), gomock.Any()).Return(nil, notFound)
 				clusterRegistrationController.EXPECT().Update(gomock.Any()).Return(&fleet.ClusterRegistration{}, nil)
 			})
 
-			It("creates a new service account", func() {
+			It("creates a new service account in the computed cluster namespace", func() {
 				objs, newStatus, err := h.OnChange(request, status)
 				Expect(err).ToNot(HaveOccurred())
 				Expect(objs).To(HaveLen(1))
+				Expect(objs[0].(*corev1.ServiceAccount).Namespace).To(Equal(clusterNamespace))
 				Expect(newStatus.Granted).To(BeFalse())
 				Expect(newStatus.ClusterName).To(Equal("cluster"))
 			})
@@ -660,7 +699,9 @@ var _ = Describe("ClusterRegistration OnChange", func() {
 
 		When("service account secret is missing", func() {
 			BeforeEach(func() {
-				cluster.Status = fleet.ClusterStatus{Namespace: "fleet-default"}
+				// The agent may patch the status, the value must be ignored.
+				cluster.Status = fleet.ClusterStatus{Namespace: agentChosenNamespace}
+				clusterNamespaceExists = true
 				// post k8s 1.24 service account without sa.Secrets list
 				sa = &corev1.ServiceAccount{}
 				saCache.EXPECT().Get(gomock.Any(), gomock.Any()).Return(sa, nil)
@@ -703,7 +744,9 @@ var _ = Describe("ClusterRegistration OnChange", func() {
 			var olderRequest fleet.ClusterRegistration
 
 			BeforeEach(func() {
-				cluster.Status = fleet.ClusterStatus{Namespace: "fleet-default"}
+				// The agent may patch the status, the value must be ignored.
+				cluster.Status = fleet.ClusterStatus{Namespace: agentChosenNamespace}
+				clusterNamespaceExists = true
 				request.Labels = map[string]string{fleet.RegistrationTokenLabel: "my-token"}
 				request.CreationTimestamp = metav1.Now()
 
@@ -738,7 +781,7 @@ var _ = Describe("ClusterRegistration OnChange", func() {
 			expectNotGranted := func() {
 				objs, newStatus, err := h.OnChange(request, status)
 				Expect(err).ToNot(HaveOccurred())
-				Expect(objs).To(ConsistOf(requestSA(names.SafeConcatName(request.Name, string(request.UID)), cluster, request)))
+				Expect(objs).To(ConsistOf(requestSA(names.SafeConcatName(request.Name, string(request.UID)), clusterNamespace, cluster, request)))
 				Expect(newStatus.Granted).To(BeFalse())
 				Expect(newStatus.ClusterName).To(Equal("cluster"))
 			}
@@ -798,6 +841,32 @@ var _ = Describe("ClusterRegistration OnChange", func() {
 							Kind:      "ServiceAccount",
 							Name:      names.SafeConcatName("my-token", "my-token-uid"),
 							Namespace: "fleet-default",
+						}))
+					})
+
+					It("places the agent's service account and RBAC in the computed cluster namespace, not the one in the status", func() {
+						objs, _, err := h.OnChange(request, status)
+						Expect(err).ToNot(HaveOccurred())
+
+						saName := names.SafeConcatName(request.Name, string(request.UID))
+						var bundleDeploymentBinding *rbacv1.RoleBinding
+						for _, obj := range objs {
+							switch o := obj.(type) {
+							case *corev1.ServiceAccount:
+								Expect(o.Namespace).To(Equal(clusterNamespace))
+							case *corev1.Secret:
+								Expect(o.Data).To(HaveKeyWithValue("deploymentNamespace", []byte(clusterNamespace)))
+							case *rbacv1.RoleBinding:
+								Expect(o.Namespace).NotTo(Equal(agentChosenNamespace))
+								if o.RoleRef.Name == resources.BundleDeploymentClusterRole {
+									bundleDeploymentBinding = o
+								}
+							}
+						}
+						Expect(bundleDeploymentBinding).NotTo(BeNil())
+						Expect(bundleDeploymentBinding.Namespace).To(Equal(clusterNamespace))
+						Expect(bundleDeploymentBinding.Subjects).To(ConsistOf(rbacv1.Subject{
+							Kind: "ServiceAccount", Name: saName, Namespace: clusterNamespace,
 						}))
 					})
 				})

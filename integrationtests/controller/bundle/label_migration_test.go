@@ -21,7 +21,7 @@ var _ = Describe("Bundle label migration", func() {
 			ObjectMeta: metav1.ObjectMeta{Name: namespace},
 		})).ToNot(HaveOccurred())
 
-		_, err = utils.CreateCluster(ctx, k8sClient, "cluster", namespace, nil, namespace)
+		_, err = utils.CreateCluster(ctx, k8sClient, "cluster", namespace, nil)
 		Expect(err).NotTo(HaveOccurred())
 
 		DeferCleanup(func() {
