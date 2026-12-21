@@ -125,14 +125,17 @@ func causeMessage(c fleet.NonReadyResource) string {
 
 // causeKeys returns the distinct state and message pairs of the failing
 // resources, sorted, so that the same set of causes always produces the same
-// keys. Cluster names are deliberately left out: the same failure on more
-// clusters is not a new cause and must not produce another event.
+// keys. The message is the one the note reports (see causeMessage), so that a
+// change in a resource's status is reported again even when the bundle
+// deployment carries no message of its own. Cluster names are deliberately
+// left out: the same failure on more clusters is not a new cause and must not
+// produce another event.
 func causeKeys(s fleet.BundleSummary) []string {
 	seen := make(map[string]struct{})
 	keys := make([]string, 0, len(s.NonReadyResources))
 
 	for _, c := range failureCauses(s) {
-		key := string(c.State) + "|" + c.Message
+		key := string(c.State) + "|" + causeMessage(c)
 		if _, ok := seen[key]; ok {
 			continue
 		}
