@@ -315,16 +315,33 @@ func TestNewCauseIsReported(t *testing.T) {
 func TestNotReadyProgressIsNotReportedAgain(t *testing.T) {
 	f := newFixture(t, nil)
 
-	f.emitter.ObserveBundle(context.TODO(), bundle(ready()), bundle(notReadySummary(1, notReadyDeployment("foo", "0/3"))), profileOf(notReadySummary(1, notReadyDeployment("foo", "0/3"))))
+	f.emitter.ObserveBundle(
+		context.TODO(),
+		bundle(ready()),
+		bundle(notReadySummary(1, notReadyDeployment("foo", "0/3"))),
+		profileOf(notReadySummary(1, notReadyDeployment("foo", "0/3"))),
+	)
 
 	f.flushGrace(t)
 
-	// The rollout advances, then another resource stops being ready.
+	// The rollout advances.
 	f.clock.advance(f.opts.MinInterval)
-	f.emitter.ObserveBundle(context.TODO(), bundle(notReadySummary(1, notReadyDeployment("foo", "0/3"))), bundle(notReadySummary(1, notReadyDeployment("foo", "1/3"))), profileOf(notReadySummary(1, notReadyDeployment("foo", "1/3"))))
+	f.emitter.ObserveBundle(
+		context.TODO(),
+		bundle(notReadySummary(1, notReadyDeployment("foo", "0/3"))),
+		bundle(notReadySummary(1, notReadyDeployment("foo", "1/3"))),
+		profileOf(notReadySummary(1, notReadyDeployment("foo", "1/3"))),
+	)
 
 	f.flushGrace(t)
-	f.emitter.ObserveBundle(context.TODO(), bundle(notReadySummary(1, notReadyDeployment("foo", "1/3"))), bundle(notReadySummary(1, notReadyDeployment("foo", "1/3"), notReadyDeployment("bar", "0/1"))), profileOf(notReadySummary(1, notReadyDeployment("foo", "1/3"), notReadyDeployment("bar", "0/1"))))
+
+	// Another resource stops being ready.
+	f.emitter.ObserveBundle(
+		context.TODO(),
+		bundle(notReadySummary(1, notReadyDeployment("foo", "1/3"))),
+		bundle(notReadySummary(1, notReadyDeployment("foo", "1/3"), notReadyDeployment("bar", "0/1"))),
+		profileOf(notReadySummary(1, notReadyDeployment("foo", "1/3"), notReadyDeployment("bar", "0/1"))),
+	)
 
 	f.flushGrace(t)
 
@@ -1154,11 +1171,10 @@ func (f *fixture) fill(n int) {
 		uid := types.UID(fmt.Sprintf("old-%03d", i))
 		f.emitter.ObserveBundle(
 			context.TODO(),
-			otherBundle(uid, ready()), otherBundle(
-
-				uid, failing(1, renderError)), profileOf(
-
-				failing(1, renderError)))
+			otherBundle(uid, ready()),
+			otherBundle(uid, failing(1, renderError)),
+			profileOf(failing(1, renderError)),
+		)
 
 		f.clock.advance(time.Second)
 	}
@@ -1190,11 +1206,10 @@ func TestEvictionKeepsTheObjectItMakesRoomFor(t *testing.T) {
 	// longer ago is forgotten.
 	f.emitter.ObserveBundle(
 		context.TODO(),
-		otherBundle(newUID, ready()), otherBundle(
-
-			newUID, failing(1, nsForbidden)), profileOf(
-
-			failing(1, nsForbidden)))
+		otherBundle(newUID, ready()),
+		otherBundle(newUID, failing(1, nsForbidden)),
+		profileOf(failing(1, nsForbidden)),
+	)
 
 	f.flush(t)
 
@@ -1217,11 +1232,10 @@ func TestEvictionDoesNotDropEventsDuringABurst(t *testing.T) {
 
 	f.emitter.ObserveBundle(
 		context.TODO(),
-		otherBundle(newUID, ready()), otherBundle(
-
-			newUID, failing(1, nsForbidden)), profileOf(
-
-			failing(1, nsForbidden)))
+		otherBundle(newUID, ready()),
+		otherBundle(newUID, failing(1, nsForbidden)),
+		profileOf(failing(1, nsForbidden)),
+	)
 
 	// With every entry exempt, the limit is exceeded instead.
 	if len(f.emitter.entries) <= f.opts.MaxTracked {
@@ -1238,11 +1252,10 @@ func TestEvictionDoesNotDropEventsDuringABurst(t *testing.T) {
 	// emitter back within the limit.
 	f.emitter.ObserveBundle(
 		context.TODO(),
-		otherBundle("after-burst", ready()), otherBundle(
-
-			"after-burst", failing(1, nsForbidden)), profileOf(
-
-			failing(1, nsForbidden)))
+		otherBundle("after-burst", ready()),
+		otherBundle("after-burst", failing(1, nsForbidden)),
+		profileOf(failing(1, nsForbidden)),
+	)
 
 	if len(f.emitter.entries) > f.opts.MaxTracked {
 		t.Errorf("expected at most %d entries after the burst, got %d", f.opts.MaxTracked, len(f.emitter.entries))

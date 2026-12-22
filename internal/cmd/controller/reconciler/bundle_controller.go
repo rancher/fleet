@@ -1100,8 +1100,13 @@ func (r *BundleReconciler) updateStatus(ctx context.Context, orig *fleet.Bundle,
 	logger := log.FromContext(ctx).WithName("bundle - updateStatus")
 	statusPatch := client.MergeFrom(orig)
 
+	patchData, err := statusPatch.Data(bundle)
+	if err != nil {
+		return fmt.Errorf("failed to compute bundle status patch: %w", err)
+	}
+
 	// Skip the update if the patch is empty.
-	if patchData, err := statusPatch.Data(bundle); err != nil || string(patchData) != "{}" {
+	if string(patchData) != "{}" {
 		if err := r.Status().Patch(ctx, bundle, statusPatch); err != nil {
 			logger.V(1).Info("Reconcile failed update to bundle status", "status", bundle.Status, "error", err)
 			return err

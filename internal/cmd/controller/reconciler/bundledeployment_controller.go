@@ -129,9 +129,14 @@ func (r *BundleDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Req
 
 	// final update to bd
 	statusPatch := client.MergeFrom(orig)
+	patchData, err := statusPatch.Data(bd)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("failed to compute bundledeployment status patch: %w", err)
+	}
+
 	var patchErr error
 	// Skip the update if the patch is empty.
-	if patchData, err := statusPatch.Data(bd); err != nil || string(patchData) != "{}" {
+	if string(patchData) != "{}" {
 		patchErr = r.Status().Patch(ctx, bd, statusPatch)
 		if client.IgnoreNotFound(patchErr) != nil {
 			logger.V(1).Info("Reconcile failed update to bundledeployment status, requeuing", "status", bd.Status, "error", patchErr)

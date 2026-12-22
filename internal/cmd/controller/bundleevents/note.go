@@ -46,11 +46,11 @@ func isFailure(state fleet.BundleState) bool {
 	return state == fleet.ErrApplied || state == fleet.NotReady
 }
 
-// progressingCause reports whether a deployment which is not ready is merely
+// isProgressingCause reports whether a deployment which is not ready is merely
 // progressing. A message comes from a failed condition of the deployment, and
 // an error from a resource which Kubernetes considers failed, like a Deployment
 // past its progress deadline. A deployment without either is still on its way.
-func progressingCause(message string, resources []fleet.NonReadyStatus) bool {
+func isProgressingCause(message string, resources []fleet.NonReadyStatus) bool {
 	if message != "" {
 		return false
 	}

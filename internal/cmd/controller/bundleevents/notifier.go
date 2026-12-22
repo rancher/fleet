@@ -469,10 +469,10 @@ func (e *Emitter) ObserveBundleDeployment(ctx context.Context, old, cur *fleet.B
 }
 
 // deploymentProgressing reports whether a bundle deployment is not ready, with
-// nothing reporting an error, see progressingCause.
+// nothing reporting an error, see isProgressingCause.
 func deploymentProgressing(bd *fleet.BundleDeployment) bool {
 	return fleet.BundleState(bd.Status.Display.State) == fleet.NotReady &&
-		progressingCause(summary.MessageFromDeployment(bd), bd.Status.NonReadyStatus)
+		isProgressingCause(summary.MessageFromDeployment(bd), bd.Status.NonReadyStatus)
 }
 
 // failureDelay is how long a failure waits before it is reported: the debounce,

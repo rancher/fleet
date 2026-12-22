@@ -22,7 +22,7 @@ type Profile struct {
 
 	// NotReadyWithError counts deployments which applied but are not
 	// ready, with a failed condition or a resource Kubernetes considers
-	// failed, see progressingCause.
+	// failed, see isProgressingCause.
 	NotReadyWithError int
 
 	// NotReadyProgressing counts deployments which applied but are not
@@ -51,7 +51,7 @@ func (p *Profile) Add(cluster string, state fleet.BundleState, message string, n
 	case fleet.ErrApplied:
 		p.ErrApplied++
 	case fleet.NotReady:
-		if progressingCause(message, nonReady) {
+		if isProgressingCause(message, nonReady) {
 			p.NotReadyProgressing++
 		} else {
 			p.NotReadyWithError++

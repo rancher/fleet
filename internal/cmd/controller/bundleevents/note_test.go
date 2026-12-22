@@ -218,7 +218,8 @@ func TestTruncateKeepsValidUTF8(t *testing.T) {
 }
 
 func TestFailureNoteDescribesNotReadyFromItsResources(t *testing.T) {
-	note := failureNote(notReadySummary(1, notReadyDeployment("foo", "0/1")), profileOf(notReadySummary(1, notReadyDeployment("foo", "0/1"))), 3)
+	foo := notReadyDeployment("foo", "0/1")
+	note := failureNote(notReadySummary(1, foo), profileOf(notReadySummary(1, foo)), 3)
 
 	want := "1/1 bundle deployments failing. fleet-default/cluster-a: NotReady: " +
 		"deployment.apps app/foo [progressing] Deployment does not have minimum availability., Available: 0/1;"
@@ -228,17 +229,12 @@ func TestFailureNoteDescribesNotReadyFromItsResources(t *testing.T) {
 }
 
 func TestFailureNoteCountsTheNotReadyResourcesLeftOut(t *testing.T) {
-	note := failureNote(notReadySummary(1,
+	s := notReadySummary(1,
 		notReadyDeployment("foo", "0/1"),
 		notReadyDeployment("bar", "0/1"),
 		notReadyDeployment("baz", "0/1"),
-	), profileOf(notReadySummary(1,
-		notReadyDeployment("foo", "0/1"),
-		notReadyDeployment("bar", "0/1"),
-		notReadyDeployment("baz", "0/1"),
-	)),
-
-		3)
+	)
+	note := failureNote(s, profileOf(s), 3)
 
 	if !strings.Contains(note, "app/foo [progressing]") {
 		t.Errorf("expected the first resource in the note, got %q", note)
@@ -267,12 +263,10 @@ func TestFailureNoteDescribesTheCauseOfManyNotReadyClustersOnce(t *testing.T) {
 	s := notReadySummary(4, notReadyDeployment("foo", "0/1"))
 	note := failureNote(s, profileOf(s), 3)
 
-	want := "4/4 bundle deployments failing. 4 clusters, e.g. fleet-default/cluster-a: NotReady: deployment.apps app/foo"
-	if !strings.HasPrefix(note, want) {
-		t.Errorf("expected the cause described once for all clusters, got %q", note)
-	}
-	if strings.Contains(note, "more causes") {
-		t.Errorf("expected no cause left out, got %q", note)
+	want := "4/4 bundle deployments failing. 4 clusters, e.g. fleet-default/cluster-a: NotReady: " +
+		"deployment.apps app/foo [progressing] Deployment does not have minimum availability., Available: 0/1;"
+	if note != want {
+		t.Errorf("expected the cause described once for all clusters:\n got %q\nwant %q", note, want)
 	}
 }
 
