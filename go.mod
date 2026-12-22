@@ -62,7 +62,7 @@ require (
 	github.com/invopop/jsonschema v0.14.0
 	github.com/jpillora/backoff v1.1.0
 	github.com/klauspost/compress v1.20.5
-	github.com/moby/moby/api v1.57.0
+	github.com/moby/moby/api v1.57.1
 	github.com/onsi/ginkgo/v2 v2.37.0
 	github.com/onsi/gomega v1.45.0
 	github.com/opencontainers/go-digest v1.0.0
