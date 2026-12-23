@@ -71,13 +71,6 @@ jobs:
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: 'go.mod'
-
-      # Temporarily pin Helm version to avoid: https://github.com/helm/helm/issues/33022
-      # TODO: remove this once a new version of Helm fixes it, and the ubuntu-latest image includes it https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2604-Readme.md
-      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
-        with:
-          version: v4.3.2
-
       -
         name: integration-tests-group1
         env:
@@ -98,13 +91,6 @@ jobs:
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: 'go.mod'
-
-      # Temporarily pin Helm version to avoid: https://github.com/helm/helm/issues/33022
-      # TODO: remove this once a new version of Helm fixes it, and the ubuntu-latest image includes it https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2604-Readme.md
-      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
-        with:
-          version: v4.3.2
-
       -
         name: integration-tests-group2
         env:
