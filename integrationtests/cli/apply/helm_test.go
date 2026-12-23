@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -80,8 +81,6 @@ var _ = Describe("Fleet apply helm release", Serial, func() {
 var _ = Describe("Fleet apply helm release with HTTP OCI registry", Ordered, func() {
 	var (
 		container testcontainers.Container
-		host      string
-		port      string
 		tmpDir    string
 		relTmpDir string
 	)
@@ -92,22 +91,27 @@ var _ = Describe("Fleet apply helm release with HTTP OCI registry", Ordered, fun
 		container, err = startDockerRegistry(context.Background())
 		Expect(err).ToNot(HaveOccurred())
 
-		host, err = container.Host(context.Background())
+		host, err := container.Host(context.Background())
 		Expect(err).ToNot(HaveOccurred())
 
 		mappedPort, err := container.MappedPort(context.Background(), "5000")
 		Expect(err).ToNot(HaveOccurred())
-		port = mappedPort.Port()
+
+		// Charts must be pushed to a subchart, as there is a problem pushing to the root of the registry
+		// https://github.com/helm/helm/pull/33024
+		ociRegistry := fmt.Sprintf("oci://%s:%s/testcharts", host, mappedPort.Port())
 
 		cmd := exec.Command("helm", "package", cli.AssetsPath+"config-chart/")
 		out, err := cmd.CombinedOutput()
 		Expect(err).ToNot(HaveOccurred(), out)
 
-		cmd = exec.Command("helm", "push", "config-chart-0.1.0.tgz", fmt.Sprintf("oci://%s:%s", host, port), "--plain-http")
+		cmd = exec.Command("helm", "push", "config-chart-0.1.0.tgz", ociRegistry, "--plain-http")
 		out, err = cmd.CombinedOutput()
-		Expect(err).ToNot(HaveOccurred(), out)
+		Expect(err).ToNot(HaveOccurred(), string(out))
+		chartURL := ociRegistry + "/config-chart"
+		Expect(string(out)).To(ContainSubstring("Pushed: " + strings.TrimPrefix(chartURL, "oci://") + ":0.1.0"))
 
-		err = createGitRepoDataForTest(tmpDir, host, port, "config-chart")
+		err = createGitRepoDataForTest(tmpDir, chartURL, "0.1.0")
 		Expect(err).ToNot(HaveOccurred())
 
 		pwd, err := os.Getwd()
@@ -346,30 +350,12 @@ func getAllResourcesPathFromTheHelmRelease() ([]string, error) {
 	return paths, nil
 }
 
-func createGitRepoDataForTest(baseDir, host, port, chart string) error {
-	filePath := filepath.Join(baseDir, "fleet.yaml")
-	file, err := os.Create(filePath)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-
-	_, err = file.WriteString("helm:\n")
-	if err != nil {
-		return err
-	}
-	_, err = file.WriteString("  releaseName: config-chart\n")
-	if err != nil {
-		return err
-	}
-
-	chartURL := fmt.Sprintf("oci://%s:%s/%s\n", host, port, chart)
-	_, err = file.WriteString("  chart: " + chartURL)
-	if err != nil {
-		return err
-	}
-
-	_, err = file.WriteString("  version: 0.1.0\n")
-
-	return err
+func createGitRepoDataForTest(baseDir, chartURL, version string) error {
+	fleetYaml := strings.TrimSpace(fmt.Sprintf(`
+helm:
+  releaseName: config-chart
+  chart: %q
+  version: %q
+`, chartURL, version))
+	return os.WriteFile(filepath.Join(baseDir, "fleet.yaml"), []byte(fleetYaml), 0644)
 }
