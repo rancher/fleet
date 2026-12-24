@@ -205,6 +205,18 @@ func (r *GitJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{}, nil
 	}
 
+	// A GitRepo being deleted must be cleaned up even if a restriction or policy
+	// added after it was created now rejects it. Otherwise the restriction check
+	// below returns early and the finalizer is never removed, so the deletion
+	// hangs (rancher/fleet#6195).
+	if !gitrepo.DeletionTimestamp.IsZero() {
+		if controllerutil.ContainsFinalizer(gitrepo, finalize.GitRepoFinalizer) {
+			return r.handleDelete(ctx, logger, gitrepo)
+		}
+
+		return ctrl.Result{}, nil
+	}
+
 	// Restrictions / Overrides, gitrepo reconciler is responsible for setting error in status
 	oldStatus := gitrepo.Status.DeepCopy()
 	oldSpec := gitrepo.Spec.DeepCopy()
@@ -227,14 +239,6 @@ func (r *GitJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		if err := r.Update(ctx, gitrepo); err != nil {
 			return ctrl.Result{}, err
 		}
-		return ctrl.Result{}, nil
-	}
-
-	if !gitrepo.DeletionTimestamp.IsZero() {
-		if controllerutil.ContainsFinalizer(gitrepo, finalize.GitRepoFinalizer) {
-			return r.handleDelete(ctx, logger, gitrepo)
-		}
-
 		return ctrl.Result{}, nil
 	}
 
