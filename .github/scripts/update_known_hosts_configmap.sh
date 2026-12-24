@@ -4,7 +4,7 @@
 # Entries are obtained through `ssh-keyscan` and sorted lexically to preserve ordering and hence prevent false
 # positives.
 providers=(
-    "bitbucket.org"
+    "ssh.bitbucket.org"
     "github.com"
     "gitlab.com"
     "ssh.dev.azure.com"
