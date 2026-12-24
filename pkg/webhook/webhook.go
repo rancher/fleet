@@ -115,7 +115,7 @@ func (w *Webhook) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		path := strings.Replace(regexp.QuoteMeta(u.EscapedPath()[1:]), `/_git/`, `(/_git)?/`, 1)
-		regexpStr := `(?i)(http://|https://|\w+@|ssh://(\w+@)?|git@(ssh\.)?)` + regexp.QuoteMeta(u.Hostname()) +
+		regexpStr := `(?i)(http://|https://|\w+@|ssh://(\w+@)?|git@(ssh\.)?)` + regexp.QuoteMeta(urlHost(u)) +
 			"(:[0-9]+|)[:/](v\\d/)?" + path + "(\\.git)?$"
 		repoRegexp, err := regexp.Compile(regexpStr)
 		if err != nil {
@@ -321,7 +321,7 @@ func sshURLToParsable(raw string) string {
 	if !ok {
 		return ""
 	}
-	host, path, ok := strings.Cut(rest, ":")
+	host, path, ok := cutSCPHost(rest)
 	if !ok {
 		return ""
 	}
@@ -426,4 +426,29 @@ func parsePayload(payload any) (revision, branch, tag string, repoURLs []string)
 	}
 
 	return revision, branch, tag, repoURLs
+}
+
+// urlHost returns the hostname of u as it appears in a URL, without the port.
+// IPv6 literals keep their brackets, so that a payload URL like
+// "https://[fd00::5]:3000/org/repo" matches a GitRepo with the same URL.
+func urlHost(u *url.URL) string {
+	host := u.Hostname()
+	if strings.Contains(host, ":") {
+		return "[" + host + "]"
+	}
+	return host
+}
+
+// cutSCPHost splits the "host:path" part of an scp-style git remote. A
+// bracketed IPv6 literal host, as in "[fd00::5]:org/repo", is split at the
+// colon following the closing bracket rather than at the first colon.
+func cutSCPHost(s string) (host, path string, ok bool) {
+	if strings.HasPrefix(s, "[") {
+		end := strings.Index(s, "]:")
+		if end < 0 {
+			return "", "", false
+		}
+		return s[:end+1], s[end+2:], true
+	}
+	return strings.Cut(s, ":")
 }
