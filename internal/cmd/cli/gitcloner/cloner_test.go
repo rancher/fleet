@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -990,4 +991,223 @@ func TestGetCABundleFromFile(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestResetDir(t *testing.T) {
+	t.Run("clears contents and preserves directory", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, ".git", "objects"), 0o750); err != nil {
+			t.Fatalf("mkdir .git/objects: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
+			t.Fatalf("write .git/HEAD: %v", err)
+		}
+		if err := os.MkdirAll(filepath.Join(dir, "sub"), 0o750); err != nil {
+			t.Fatalf("mkdir sub: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "sub", "file.txt"), []byte("partial"), 0o600); err != nil {
+			t.Fatalf("write sub/file.txt: %v", err)
+		}
+		if err := os.Symlink(filepath.Join(dir, "does-not-exist"), filepath.Join(dir, "dangling-link")); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+
+		before, err := os.Stat(dir)
+		if err != nil {
+			t.Fatalf("stat before: %v", err)
+		}
+
+		if err := resetDir(dir); err != nil {
+			t.Fatalf("resetDir: %v", err)
+		}
+
+		after, err := os.Stat(dir)
+		if err != nil {
+			t.Fatalf("stat after: %v", err)
+		}
+		if !os.SameFile(before, after) {
+			t.Fatal("expected directory inode to be preserved")
+		}
+
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatalf("readdir after: %v", err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("expected empty dir, got %d entries", len(entries))
+		}
+	})
+
+	t.Run("works when parent directory is read-only", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("read-only directory permissions are bypassed when running as root")
+		}
+
+		parent := t.TempDir()
+		dir := filepath.Join(parent, "workspace")
+		if err := os.Mkdir(dir, 0o750); err != nil {
+			t.Fatalf("mkdir workspace: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "stale.txt"), []byte("stale"), 0o600); err != nil {
+			t.Fatalf("write stale.txt: %v", err)
+		}
+		if err := os.Chmod(parent, 0o555); err != nil {
+			t.Fatalf("chmod parent read-only: %v", err)
+		}
+		t.Cleanup(func() {
+			_ = os.Chmod(parent, 0o750)
+		})
+
+		before, err := os.Stat(dir)
+		if err != nil {
+			t.Fatalf("stat before: %v", err)
+		}
+
+		if err := resetDir(dir); err != nil {
+			t.Fatalf("resetDir with read-only parent: %v", err)
+		}
+
+		after, err := os.Stat(dir)
+		if err != nil {
+			t.Fatalf("stat after: %v", err)
+		}
+		if !os.SameFile(before, after) {
+			t.Fatal("expected directory inode to be preserved")
+		}
+
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatalf("readdir after: %v", err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("expected empty dir, got %d entries", len(entries))
+		}
+	})
+
+	t.Run("creates missing directory", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "nested", "workspace")
+		if err := resetDir(dir); err != nil {
+			t.Fatalf("resetDir on missing dir: %v", err)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatalf("readdir created dir: %v", err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("expected empty dir, got %d entries", len(entries))
+		}
+	})
+
+	t.Run("empty directory is a no-op", func(t *testing.T) {
+		dir := t.TempDir()
+		before, err := os.Stat(dir)
+		if err != nil {
+			t.Fatalf("stat before: %v", err)
+		}
+		if err := resetDir(dir); err != nil {
+			t.Fatalf("resetDir on empty dir: %v", err)
+		}
+		after, err := os.Stat(dir)
+		if err != nil {
+			t.Fatalf("stat after: %v", err)
+		}
+		if !os.SameFile(before, after) {
+			t.Fatal("expected directory inode to be preserved")
+		}
+	})
+
+	t.Run("replaces regular file with directory", func(t *testing.T) {
+		filePath := filepath.Join(t.TempDir(), "not-a-dir")
+		if err := os.WriteFile(filePath, []byte("data"), 0o600); err != nil {
+			t.Fatalf("write file: %v", err)
+		}
+
+		if err := resetDir(filePath); err != nil {
+			t.Fatalf("resetDir on regular file: %v", err)
+		}
+
+		info, err := os.Lstat(filePath)
+		if err != nil {
+			t.Fatalf("lstat after: %v", err)
+		}
+		if !info.IsDir() {
+			t.Fatalf("expected regular file to be replaced by a directory, got mode %v", info.Mode())
+		}
+
+		entries, err := os.ReadDir(filePath)
+		if err != nil {
+			t.Fatalf("readdir after: %v", err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("expected empty dir, got %d entries", len(entries))
+		}
+	})
+
+	t.Run("replaces symlink to directory without emptying target", func(t *testing.T) {
+		target := t.TempDir()
+		targetFile := filepath.Join(target, "keep.txt")
+		if err := os.WriteFile(targetFile, []byte("keep"), 0o600); err != nil {
+			t.Fatalf("write target file: %v", err)
+		}
+
+		link := filepath.Join(t.TempDir(), "workspace")
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+
+		if err := resetDir(link); err != nil {
+			t.Fatalf("resetDir on symlink to dir: %v", err)
+		}
+
+		info, err := os.Lstat(link)
+		if err != nil {
+			t.Fatalf("lstat after: %v", err)
+		}
+		if !info.IsDir() {
+			t.Fatalf("expected symlink to be replaced by a directory, got mode %v", info.Mode())
+		}
+
+		entries, err := os.ReadDir(link)
+		if err != nil {
+			t.Fatalf("readdir after: %v", err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("expected empty dir, got %d entries", len(entries))
+		}
+
+		got, err := os.ReadFile(targetFile)
+		if err != nil {
+			t.Fatalf("expected target file to remain intact: %v", err)
+		}
+		if string(got) != "keep" {
+			t.Fatalf("expected target file contents %q, got %q", "keep", string(got))
+		}
+	})
+
+	t.Run("replaces dangling symlink with directory", func(t *testing.T) {
+		link := filepath.Join(t.TempDir(), "workspace")
+		if err := os.Symlink(filepath.Join(t.TempDir(), "does-not-exist"), link); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+
+		if err := resetDir(link); err != nil {
+			t.Fatalf("resetDir on dangling symlink: %v", err)
+		}
+
+		info, err := os.Lstat(link)
+		if err != nil {
+			t.Fatalf("lstat after: %v", err)
+		}
+		if !info.IsDir() {
+			t.Fatalf("expected dangling symlink to be replaced by a directory, got mode %v", info.Mode())
+		}
+
+		entries, err := os.ReadDir(link)
+		if err != nil {
+			t.Fatalf("readdir after: %v", err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("expected empty dir, got %d entries", len(entries))
+		}
+	})
 }
