@@ -95,4 +95,22 @@ func TestHandleDownstreamObjects_SharedSecretUpdatesBothBundles(t *testing.T) {
 	if bd1.Spec.DownstreamResourcesGeneration != 2 || bd2.Spec.DownstreamResourcesGeneration != 1 {
 		t.Errorf("expected stable generations (2, 1), got (%d, %d)", bd1.Spec.DownstreamResourcesGeneration, bd2.Spec.DownstreamResourcesGeneration)
 	}
+
+	// Changing only Secret.Type (which copySecret does not update) must not bump generation.
+	if err := fakeClient.Get(ctx, types.NamespacedName{Namespace: "fleet-local", Name: "my-secret"}, srcSecret); err != nil {
+		t.Fatalf("get source secret: %v", err)
+	}
+	srcSecret.Type = corev1.SecretTypeDockerConfigJson
+	if err := fakeClient.Update(ctx, srcSecret); err != nil {
+		t.Fatalf("update source secret type: %v", err)
+	}
+	if _, err := r.handleDownstreamObjects(ctx, bundle1, bd1); err != nil {
+		t.Fatalf("bundle1 type change: %v", err)
+	}
+	if _, err := r.handleDownstreamObjects(ctx, bundle2, bd2); err != nil {
+		t.Fatalf("bundle2 type change: %v", err)
+	}
+	if bd1.Spec.DownstreamResourcesGeneration != 2 || bd2.Spec.DownstreamResourcesGeneration != 1 {
+		t.Errorf("expected stable generations after type-only change (2, 1), got (%d, %d)", bd1.Spec.DownstreamResourcesGeneration, bd2.Spec.DownstreamResourcesGeneration)
+	}
 }

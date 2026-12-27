@@ -1031,7 +1031,6 @@ func hashDownstreamSources(secrets []corev1.Secret, configMaps []corev1.ConfigMa
 	for _, s := range secrets {
 		writeLenPrefixed(h, []byte("secret"))
 		writeLenPrefixed(h, []byte(s.Name))
-		writeLenPrefixed(h, []byte(s.Type))
 		writeSortedBytesMap(h, s.Data)
 		writeSortedStringMap(h, s.StringData)
 	}
