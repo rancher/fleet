@@ -1449,6 +1449,15 @@ func TestReconcile_DownstreamResourcesGeneration_Increment(t *testing.T) {
 					Name:      "test-bd",
 					Namespace: "cluster-ns",
 					UID:       "test-uid",
+					Annotations: map[string]string{
+						reconciler.DownstreamResourcesHashAnnotation: reconciler.HashDownstreamSources(
+							[]corev1.Secret{{
+								ObjectMeta: metav1.ObjectMeta{Name: "my-secret", Namespace: "default"},
+								Data:       map[string][]byte{"key": []byte("value")},
+							}},
+							nil,
+						),
+					},
 				},
 				Spec: fleetv1.BundleDeploymentSpec{
 					DeploymentID:                  "test-deployment",

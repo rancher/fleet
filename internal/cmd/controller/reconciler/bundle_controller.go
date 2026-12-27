@@ -4,11 +4,14 @@ package reconciler
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -983,6 +986,64 @@ func (r *BundleReconciler) updateErrorStatus(
 // cloneDownstreamResourcesFailed prefixes errors from handleDownstreamObjects in the Bundle's status.
 const cloneDownstreamResourcesFailed = "failed to clone config maps and secrets downstream"
 
+// downstreamResourcesHashAnnotation records a hash of the source Secrets and ConfigMaps
+// referenced by a BundleDeployment so that every sharing BundleDeployment increments
+// DownstreamResourcesGeneration when a source changes, even if another BundleDeployment
+// already updated the shared cluster-namespace copy.
+const downstreamResourcesHashAnnotation = "fleet.cattle.io/downstream-resources-hash"
+
+func writeLenPrefixed(h interface{ Write([]byte) (int, error) }, b []byte) {
+	_, _ = h.Write([]byte(strconv.Itoa(len(b))))
+	_, _ = h.Write([]byte{':'})
+	_, _ = h.Write(b)
+	_, _ = h.Write([]byte{';'})
+}
+
+func writeSortedBytesMap(h interface{ Write([]byte) (int, error) }, m map[string][]byte) {
+	keys := slices.Sorted(maps.Keys(m))
+	_, _ = h.Write([]byte(strconv.Itoa(len(keys))))
+	_, _ = h.Write([]byte{':'})
+	for _, k := range keys {
+		writeLenPrefixed(h, []byte(k))
+		writeLenPrefixed(h, m[k])
+	}
+}
+
+func writeSortedStringMap(h interface{ Write([]byte) (int, error) }, m map[string]string) {
+	keys := slices.Sorted(maps.Keys(m))
+	_, _ = h.Write([]byte(strconv.Itoa(len(keys))))
+	_, _ = h.Write([]byte{':'})
+	for _, k := range keys {
+		writeLenPrefixed(h, []byte(k))
+		writeLenPrefixed(h, []byte(m[k]))
+	}
+}
+
+func hashDownstreamSources(secrets []corev1.Secret, configMaps []corev1.ConfigMap) string {
+	slices.SortFunc(secrets, func(a, b corev1.Secret) int {
+		return strings.Compare(a.Name, b.Name)
+	})
+	slices.SortFunc(configMaps, func(a, b corev1.ConfigMap) int {
+		return strings.Compare(a.Name, b.Name)
+	})
+
+	h := sha256.New()
+	for _, s := range secrets {
+		writeLenPrefixed(h, []byte("secret"))
+		writeLenPrefixed(h, []byte(s.Name))
+		writeLenPrefixed(h, []byte(s.Type))
+		writeSortedBytesMap(h, s.Data)
+		writeSortedStringMap(h, s.StringData)
+	}
+	for _, cm := range configMaps {
+		writeLenPrefixed(h, []byte("configmap"))
+		writeLenPrefixed(h, []byte(cm.Name))
+		writeSortedStringMap(h, cm.Data)
+		writeSortedBytesMap(h, cm.BinaryData)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 // handleDownstreamObjects copies the Secrets and ConfigMaps named in the
 // BundleDeployment's downstreamResources into the cluster namespace. It runs on
 // every reconcile, so for a BundleDeployment that already has its copies it
@@ -1030,10 +1091,26 @@ func (r *BundleReconciler) handleDownstreamObjects(
 		}
 	}
 
+	var (
+		sourceSecrets    []corev1.Secret
+		sourceConfigMaps []corev1.ConfigMap
+	)
+
 	for _, dr := range bd.Spec.Options.DownstreamResources {
 		switch strings.ToLower(dr.Kind) {
 		case "secret":
-			result, err := r.cloneSecret(ctx, bundle.Namespace, dr.Name, "", bd)
+			var secret corev1.Secret
+			if err := r.Get(ctx, types.NamespacedName{Namespace: bundle.Namespace, Name: dr.Name}, &secret); err != nil {
+				return nil, fmt.Errorf(
+					"%w: failed to copy secret %s/%s to downstream cluster namespace: %w",
+					fleetutil.ErrRetryable,
+					bundle.Namespace,
+					dr.Name,
+					fmt.Errorf("failed to load source secret, cannot clone into %q: %w", bundle.Namespace, err),
+				)
+			}
+			sourceSecrets = append(sourceSecrets, secret)
+			result, err := r.copySecret(ctx, &secret, "", bd)
 			if err != nil {
 				return nil, fmt.Errorf(
 					"%w: failed to copy secret %s/%s to downstream cluster namespace: %w",
@@ -1047,7 +1124,18 @@ func (r *BundleReconciler) handleDownstreamObjects(
 				resourcesUpdated = true
 			}
 		case "configmap":
-			result, err := r.cloneConfigMap(ctx, bundle.Namespace, dr.Name, bd)
+			var cm corev1.ConfigMap
+			if err := r.Get(ctx, types.NamespacedName{Namespace: bundle.Namespace, Name: dr.Name}, &cm); err != nil {
+				return nil, fmt.Errorf(
+					"%w: failed to copy config map %s/%s to downstream cluster namespace: %w",
+					fleetutil.ErrRetryable,
+					bundle.Namespace,
+					dr.Name,
+					fmt.Errorf("failed to load source config map, cannot clone into %q: %w", bundle.Namespace, err),
+				)
+			}
+			sourceConfigMaps = append(sourceConfigMaps, cm)
+			result, err := r.copyConfigMap(ctx, &cm, bd)
 			if err != nil {
 				return nil, fmt.Errorf(
 					"%w: failed to copy config map %s/%s to downstream cluster namespace: %w",
@@ -1065,13 +1153,29 @@ func (r *BundleReconciler) handleDownstreamObjects(
 		}
 	}
 
-	// Only patch if the value changed to true
-	if resourcesUpdated {
-		// Create a patch to update the BundleDeployment
-		patch := client.MergeFrom(bd.DeepCopy())
-		bd.Spec.DownstreamResourcesGeneration++
+	if len(bd.Spec.Options.DownstreamResources) == 0 {
+		return nil, nil
+	}
 
-		// Check if patch is empty before applying
+	currentHash := hashDownstreamSources(sourceSecrets, sourceConfigMaps)
+	prevHash := bd.Annotations[downstreamResourcesHashAnnotation]
+	hashChanged := prevHash != "" && prevHash != currentHash
+
+	// Increment when this reconcile wrote the copy, or when another BundleDeployment
+	// already updated the shared copy while this one still holds the previous source hash.
+	shouldIncrement := resourcesUpdated || hashChanged
+	shouldRecordHash := prevHash != currentHash
+
+	if shouldIncrement || shouldRecordHash {
+		patch := client.MergeFrom(bd.DeepCopy())
+		if shouldIncrement {
+			bd.Spec.DownstreamResourcesGeneration++
+		}
+		if bd.Annotations == nil {
+			bd.Annotations = make(map[string]string, 1)
+		}
+		bd.Annotations[downstreamResourcesHashAnnotation] = currentHash
+
 		if patchData, err := patch.Data(bd); err == nil && string(patchData) != "{}" {
 			if err := r.Patch(ctx, bd, patch); err != nil {
 				return nil, fmt.Errorf(
