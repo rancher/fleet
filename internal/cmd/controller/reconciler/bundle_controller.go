@@ -274,7 +274,7 @@ func (r *BundleReconciler) handleMatchedTarget(
 		*refused = append(*refused, refusal)
 	}
 
-	if err := r.handleContentAccessSecrets(ctx, bundle, bd); err != nil {
+	if err := r.handleContentAccessSecrets(ctx, bundle, bd, refusal == nil); err != nil {
 		return r.computeResult(ctx, logger, bundleOrig, bundle, "failed to clone secrets downstream", err)
 	}
 
@@ -882,6 +882,9 @@ func (r *BundleReconciler) copySecret(
 	result, err := controllerutil.CreateOrUpdate(ctx, r.Client, targetSecret, func() error {
 		targetSecret.Data = updated.Data
 		targetSecret.StringData = updated.StringData
+		if secretType == "" {
+			delete(targetSecret.Labels, fleet.InternalSecretLabel)
+		}
 
 		return nil
 	})
@@ -892,7 +895,7 @@ func (r *BundleReconciler) copySecret(
 	return result, nil
 }
 
-func (r *BundleReconciler) handleContentAccessSecrets(ctx context.Context, bundle *fleet.Bundle, bd *fleet.BundleDeployment) error {
+func (r *BundleReconciler) handleContentAccessSecrets(ctx context.Context, bundle *fleet.Bundle, bd *fleet.BundleDeployment, downstreamAccepted bool) error {
 	contentsInOCI := bundle.Spec.ContentsID != "" && ocistorage.OCIIsEnabled()
 	contentsInHelmChart := bundle.Spec.HelmOpOptions != nil
 
@@ -915,7 +918,7 @@ func (r *BundleReconciler) handleContentAccessSecrets(ctx context.Context, bundl
 		}
 	}
 	if contentsInHelmChart && bundle.Spec.HelmOpOptions.SecretName != "" {
-		if isSecretInDownstreamResources(bd.Spec.Options.DownstreamResources, bundle.Spec.HelmOpOptions.SecretName) {
+		if downstreamAccepted && isSecretInDownstreamResources(bd.Spec.Options.DownstreamResources, bundle.Spec.HelmOpOptions.SecretName) {
 			return nil
 		}
 		_, err := r.cloneSecret(
