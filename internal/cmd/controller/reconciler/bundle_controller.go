@@ -915,6 +915,9 @@ func (r *BundleReconciler) handleContentAccessSecrets(ctx context.Context, bundl
 		}
 	}
 	if contentsInHelmChart && bundle.Spec.HelmOpOptions.SecretName != "" {
+		if isSecretInDownstreamResources(bd.Spec.Options.DownstreamResources, bundle.Spec.HelmOpOptions.SecretName) {
+			return nil
+		}
 		_, err := r.cloneSecret(
 			ctx,
 			bundle.Namespace,
@@ -933,6 +936,15 @@ func (r *BundleReconciler) handleContentAccessSecrets(ctx context.Context, bundl
 		}
 	}
 	return nil
+}
+
+func isSecretInDownstreamResources(resources []fleet.DownstreamResource, name string) bool {
+	for _, dr := range resources {
+		if strings.EqualFold(dr.Kind, "secret") && dr.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // authorizeBundle validates the Bundle against Policy objects and records a
