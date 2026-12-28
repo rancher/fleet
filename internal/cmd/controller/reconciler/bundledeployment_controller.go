@@ -130,7 +130,8 @@ func (r *BundleDeploymentReconciler) Reconcile(ctx context.Context, req ctrl.Req
 	// final update to bd
 	statusPatch := client.MergeFrom(orig)
 	if patchData, err := statusPatch.Data(bd); err == nil && string(patchData) == "{}" {
-		// skip update if patch is empty
+		// skip update if patch is empty, but still collect metrics so gauges repopulate after restart
+		metrics.BundleDeploymentCollector.Collect(ctx, bd)
 		return ctrl.Result{}, nil
 	}
 	patchErr := r.Status().Patch(ctx, bd, statusPatch)

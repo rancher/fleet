@@ -1094,7 +1094,8 @@ func (r *BundleReconciler) updateStatus(ctx context.Context, orig *fleet.Bundle,
 	statusPatch := client.MergeFrom(orig)
 
 	if patchData, err := statusPatch.Data(bundle); err == nil && string(patchData) == "{}" {
-		// skip update if patch is empty
+		// skip update if patch is empty, but still collect metrics so gauges repopulate after restart
+		metrics.BundleCollector.Collect(ctx, bundle)
 		return nil
 	}
 	if err := r.Status().Patch(ctx, bundle, statusPatch); err != nil {

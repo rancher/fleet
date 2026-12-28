@@ -1,10 +1,18 @@
 package reconciler
 
 import (
+	"context"
 	"testing"
 
+	"github.com/rancher/fleet/internal/cmd/controller/summary"
+	"github.com/rancher/fleet/internal/metrics"
 	fleetv1 "github.com/rancher/fleet/pkg/apis/fleet.cattle.io/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 )
 
@@ -72,4 +80,44 @@ func TestBundleDeploymentStatusChangedPredicate(t *testing.T) {
 			t.Error("should be false for nil new object")
 		}
 	})
+}
+
+func TestBundleDeploymentReconcileCollectsMetricsOnEmptyStatusPatch(t *testing.T) {
+	scheme := runtime.NewScheme()
+	utilruntime.Must(fleetv1.AddToScheme(scheme))
+
+	bd := &fleetv1.BundleDeployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       "unchanged-bd",
+			Namespace:  "cluster-ns",
+			Generation: 1,
+		},
+		Status: fleetv1.BundleDeploymentStatus{
+			Ready: true,
+		},
+	}
+	bd.Status.Display = fleetv1.BundleDeploymentDisplay{
+		State: string(summary.GetDeploymentState(bd)),
+	}
+
+	cl := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(bd).
+		WithStatusSubresource(bd).
+		Build()
+
+	metrics.BundleDeploymentCollector.Delete(bd.Name, bd.Namespace)
+	t.Cleanup(func() {
+		metrics.BundleDeploymentCollector.Delete(bd.Name, bd.Namespace)
+	})
+
+	r := &BundleDeploymentReconciler{Client: cl, Scheme: scheme}
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: bd.Name, Namespace: bd.Namespace}}
+	if _, err := r.Reconcile(context.Background(), req); err != nil {
+		t.Fatalf("Reconcile returned unexpected error: %v", err)
+	}
+
+	if deleted := metrics.BundleDeploymentCollector.Delete(bd.Name, bd.Namespace); deleted == 0 {
+		t.Fatal("expected BundleDeploymentCollector metrics to be populated on empty status patch")
+	}
 }
