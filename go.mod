@@ -87,7 +87,7 @@ require (
 	golang.org/x/crypto v0.62.0
 	golang.org/x/net v0.65.0
 	golang.org/x/sync v0.25.0
-	gonum.org/v1/gonum v0.17.0
+	gonum.org/v1/gonum v0.18.0
 	gotest.tools v2.2.0+incompatible
 	helm.sh/helm/v4 v4.3.2
 	k8s.io/api v0.37.4
