@@ -9,6 +9,7 @@ import (
 	"github.com/rancher/fleet/internal/cmd/agent/deployer/objectset"
 	"github.com/rancher/fleet/pkg/durations"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -202,6 +203,15 @@ func (w *watcher) Start(ctx context.Context) {
 		w.Unlock()
 
 		for event := range resp.ResultChan() {
+			if event.Type == watch.Error {
+				// The API server can report an expired resource version after Watch succeeds.
+				err := apierrors.FromObject(event.Object)
+				if apierrors.IsResourceExpired(err) || apierrors.IsGone(err) {
+					resourceVersion = ""
+				}
+				continue
+			}
+
 			meta, err := meta.Accessor(event.Object)
 			var key objectset.ObjectKey
 			if err == nil {
