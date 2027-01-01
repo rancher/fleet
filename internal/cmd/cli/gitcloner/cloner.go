@@ -1,8 +1,10 @@
 package gitcloner
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/go-git/go-git/v5"
@@ -225,13 +227,35 @@ func updateSubmodulesShallow(r *git.Repository, auth transport.AuthMethod) error
 	})
 }
 
-// resetDir clears the clone destination so a subsequent clone attempt starts
-// from a clean slate. go-git refuses to clone into a non-empty directory.
+// resetDir clears the contents of path so a subsequent clone attempt starts
+// from a clean slate without removing path itself (which may be a mount point
+// on a read-only filesystem). go-git refuses to clone into a non-empty directory.
+// Missing paths, files, and symlinks are removed (if present) and recreated as
+// an empty directory.
 func resetDir(path string) error {
-	if err := os.RemoveAll(path); err != nil {
+	info, err := os.Lstat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return os.MkdirAll(path, 0750)
+		}
 		return err
 	}
-	return os.MkdirAll(path, 0750)
+	if !info.IsDir() {
+		if err := os.RemoveAll(path); err != nil {
+			return err
+		}
+		return os.MkdirAll(path, 0750)
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if err := os.RemoveAll(filepath.Join(path, e.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func getCABundleFromFile(path string) ([]byte, error) {
