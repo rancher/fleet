@@ -10,6 +10,7 @@ import (
 	"time"
 
 	fleet "github.com/rancher/fleet/pkg/apis/fleet.cattle.io/v1alpha1"
+	fleetsummary "github.com/rancher/fleet/pkg/apis/fleet.cattle.io/v1alpha1/summary"
 
 	corev1 "k8s.io/api/core/v1"
 	eventsv1 "k8s.io/api/events/v1"
@@ -281,6 +282,56 @@ func TestNewCauseIsReported(t *testing.T) {
 	}
 	if !strings.Contains(events[0].Note, renderError) || strings.Contains(events[0].Note, nsForbidden) {
 		t.Errorf("expected the first event to keep its own note, got %q", events[0].Note)
+	}
+}
+
+// notReady is a summary of bundle deployments which are deployed but not
+// ready, without a message of their own: their reason sits in the status of
+// the resource which is not ready, as it does for a NotReady deployment.
+func notReady(notReady int, reason string) fleet.BundleSummary {
+	return fleet.BundleSummary{
+		DesiredReady: targets,
+		Ready:        targets - notReady,
+		NotReady:     notReady,
+		NonReadyResources: []fleet.NonReadyResource{{
+			Name:  "fleet-default/cluster-a",
+			State: fleet.NotReady,
+			NonReadyStatus: []fleet.NonReadyStatus{{
+				Kind:       "Deployment",
+				APIVersion: "apps/v1",
+				Namespace:  "default",
+				Name:       "podinfo",
+				Summary: fleetsummary.Summary{
+					Transitioning: true,
+					Message:       []string{reason},
+				},
+			}},
+		}},
+	}
+}
+
+func TestChangedResourceStatusIsReported(t *testing.T) {
+	f := newFixture(t, nil)
+
+	unavailable := "Deployment does not have minimum availability."
+	pullBackOff := "Back-off pulling image podinfo:missing"
+
+	f.emitter.ObserveBundle(context.TODO(), bundle(ready()), bundle(notReady(500, unavailable)))
+	f.flush(t)
+
+	f.clock.advance(f.opts.MinInterval)
+	f.emitter.ObserveBundle(context.TODO(),
+		bundle(notReady(500, unavailable)),
+		bundle(notReady(500, pullBackOff)),
+	)
+	f.flush(t)
+
+	events := f.events(t)
+	if len(events) != 2 {
+		t.Fatalf("expected the changed resource status to be reported, got %d events", len(events))
+	}
+	if !strings.Contains(events[1].Note, pullBackOff) || strings.Contains(events[1].Note, unavailable) {
+		t.Errorf("expected the second event to name the new reason only, got %q", events[1].Note)
 	}
 }
 
